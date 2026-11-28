@@ -349,7 +349,9 @@ export default function MangaPanel({ readerEnabled }) {
                     type="button"
                     onClick={cycleSort}
                     title={`Click to sort the mangas ${MANGA_SORT[nextSort].name}${
-                        hasDates ? '' : '\n(this website gives no dates of updates)'
+                        hasDates
+                            ? ''
+                            : '\n(no dates of updates in this list: update the list, if the website gives them)'
                     }`}
                     aria-label={`Sort the mangas (now ${MANGA_SORT[shownSort].name})`}
                     className="rk-button"

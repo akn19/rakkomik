@@ -1,6 +1,48 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
+// the units of the dates that the list gives (in English, or in Indonesian)
+const UNITS = {
+    second: 1000,
+    detik: 1000,
+    minute: MINUTE,
+    menit: MINUTE,
+    hour: 60 * MINUTE,
+    jam: 60 * MINUTE,
+    day: DAY,
+    hari: DAY,
+    week: 7 * DAY,
+    minggu: 7 * DAY,
+    month: 30 * DAY,
+    bulan: 30 * DAY,
+    year: 365 * DAY,
+    tahun: 365 * DAY,
+};
+
+/**
+ * The time of a date of the list, which the site gives as the time since then ("2 years ago", "3 hari lalu"), or as a date.
+ * @param {string} text
+ * @param {number} [now]
+ * @returns {number|undefined} milliseconds, as precise as the text
+ */
+export function timeOfDate(text, now = Date.now()) {
+    const words = (text || '').trim().toLowerCase();
+    if (/^(just now|baru saja)$/.test(words)) {
+        return now;
+    }
+    if (/^(yesterday|kemarin)$/.test(words)) {
+        return now - DAY;
+    }
+    const since = /^(\d+|an?|se)\s*([a-z]+?)s?\s+(ago|lalu|yang lalu)$/.exec(words);
+    if (since && UNITS[since[2]]) {
+        const count = /^\d+$/.test(since[1]) ? Number(since[1]) : 1;
+        return now - count * UNITS[since[2]];
+    }
+    return Date.parse(words) || undefined;
+}
+
 export default class Mgkomik extends Connector {
     constructor() {
         super();
@@ -104,9 +146,14 @@ export default class Mgkomik extends Connector {
         let dom = (await this.fetchDOM(request, 'body'))[0];
         this._assertReadablePage(dom, request.url);
         let mangas = [...dom.querySelectorAll(this.queryMangas)].map((element) => {
+            // the card names its last chapters, the newest first, with the time since they came
+            const card = element.closest('.manga-card');
+            const date = card && card.querySelector('.chapter-date');
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, request.url),
                 title: this._getCleanTitle(element.textContent),
+                // the order of the list by the last update
+                updated: date ? timeOfDate(date.textContent) : undefined,
             };
         });
         return {

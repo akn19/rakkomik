@@ -4,9 +4,10 @@
 // as in the application: createDOM turns every `img` into a `source` there.
 
 let Mgkomik = null;
+let timeOfDate = null;
 
 beforeAll(async () => {
-    Mgkomik = (await import('../mjs/connectors/Mgkomik.mjs')).default;
+    ({ default: Mgkomik, timeOfDate } = await import('../mjs/connectors/Mgkomik.mjs'));
 });
 
 afterEach(() => {
@@ -71,6 +72,64 @@ describe('MGKOMIK', () => {
         await expect(
             connector._getPages({ id: '/komik/a/chapter-1/', title: 'Chapter 1' }),
         ).rejects.toThrow('No pages found for Chapter 1');
+    });
+
+    it('should give the mangas of the list the date of their last chapter, for the order of the list', async () => {
+        vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 28, 12));
+        const card = (slug, title, ...dates) => `
+            <div class="manga-card">
+                <div class="card-cover"><a href="/komik/${slug}/"><img src="https://id.mgkomik.cc/c.webp" alt="${title}"></a></div>
+                <div class="card-info">
+                    <a href="/komik/${slug}/" class="manga-title">${title}</a>
+                    ${dates
+                        .map(
+                            (date, index) => `<div class="chapter-row">
+                                <a href="/komik/${slug}/chapter-${9 - index}/" class="chapter-capsule">Chapter ${9 - index}</a>
+                                <span class="chapter-date">${date}</span>
+                            </div>`,
+                        )
+                        .join('')}
+                </div>
+            </div>`;
+        const connector = site(
+            card('a', '-50kg no Cinderella', '2 years ago', '3 years ago') +
+                card('b', 'B', '3 hari lalu', '1 minggu lalu') +
+                card('c', 'C', 'an hour ago') +
+                card('d', 'D'),
+        );
+
+        const mangas = await connector._getMangasFromPage(1);
+
+        expect(mangas).toEqual([
+            {
+                id: '/komik/a/',
+                title: '-50kg no Cinderella',
+                updated: Date.UTC(2026, 10, 28, 12) - 2 * 365 * 86400000,
+            },
+            { id: '/komik/b/', title: 'B', updated: Date.UTC(2026, 10, 25, 12) },
+            { id: '/komik/c/', title: 'C', updated: Date.UTC(2026, 10, 28, 11) },
+            { id: '/komik/d/', title: 'D', updated: undefined },
+        ]);
+    });
+
+    it.each([
+        ['just now', 0],
+        ['baru saja', 0],
+        ['kemarin', 86400000],
+        ['5 minutes ago', 5 * 60000],
+        ['5 menit lalu', 5 * 60000],
+        ['seminggu lalu', 7 * 86400000],
+        ['11 bulan yang lalu', 11 * 30 * 86400000],
+        ['a year ago', 365 * 86400000],
+    ])('should read "%s" as the time since then', (text, since) => {
+        const now = Date.UTC(2026, 10, 28, 12);
+        expect(timeOfDate(text, now)).toBe(now - since);
+    });
+
+    it('should read a date, and give nothing for a text that is no date', () => {
+        expect(timeOfDate('2026-11-02')).toBe(Date.UTC(2026, 10, 2));
+        expect(timeOfDate('soon')).toBeUndefined();
+        expect(timeOfDate('')).toBeUndefined();
     });
 
     it('should name the chapters of the list after their number', async () => {

@@ -477,7 +477,7 @@ describe('the order of the list', () => {
         await mountLoaded();
         fireEvent.click(sortButton());
         expect(sortButton().title).toBe(
-            'Click to sort the mangas A to Z\n(this website gives no dates of updates)',
+            'Click to sort the mangas A to Z\n(no dates of updates in this list: update the list, if the website gives them)',
         );
         fireEvent.click(sortButton());
         expect(rows()).toEqual(['Akira', 'Berserk', 'Vagabond']);
