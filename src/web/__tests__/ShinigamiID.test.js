@@ -80,6 +80,35 @@ describe('Shinigami', () => {
         expect(connector.wait).toHaveBeenCalledTimes(1);
     });
 
+    it('should give the time of the latest chapter for the order of the list, or the update of the series', async () => {
+        createApi((url) =>
+            url.pathname === '/v1/manga/list'
+                ? json({
+                      data: [
+                          {
+                              manga_id: 'a',
+                              title: 'A',
+                              latest_chapter_time: '2026-11-28T00:12:50Z',
+                              updated_at: '2026-11-28T14:42:45.850859Z',
+                          },
+                          { manga_id: 'b', title: 'B', updated_at: '2026-11-20T10:00:00Z' },
+                          { manga_id: 'c', title: 'C' },
+                      ],
+                      meta: meta({ has_next: false }),
+                  })
+                : undefined,
+        );
+        const connector = createConnector();
+
+        const mangas = await connector._getMangas();
+
+        expect(mangas.map((manga) => manga.updated)).toEqual([
+            Date.UTC(2026, 10, 28, 0, 12, 50),
+            Date.UTC(2026, 10, 20, 10, 0, 0),
+            undefined,
+        ]);
+    });
+
     it('should follow the cursor through the chapters, 500 a page', async () => {
         const pages = {
             '': {

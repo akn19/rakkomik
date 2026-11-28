@@ -47,6 +47,42 @@ function filterMangas(list, pattern) {
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
+// The orders of the list: the engine keeps it from A to Z; by update the newest first, for a website that gives the date
+// of the last update of its mangas (`updated`, the milliseconds of the date).
+const MANGA_SORT = {
+    asc: { icon: 'sortAlphaDown', name: 'A to Z' },
+    desc: { icon: 'sortAlphaUp', name: 'Z to A' },
+    updated: { icon: 'clock', name: 'last update first' },
+};
+const MANGA_SORT_KEY = 'rakkomik.mangaSort';
+
+// the order that was chosen last time
+function initialMangaSort() {
+    try {
+        const stored = window.localStorage.getItem(MANGA_SORT_KEY);
+        if (Object.hasOwn(MANGA_SORT, stored)) {
+            return stored;
+        }
+    } catch {
+        // storage can be unavailable: the list is shown from A to Z
+    }
+    return 'asc';
+}
+
+// the mangas without a date of their last update come last, in the order that they had
+function sortMangas(list, sort) {
+    if (sort === 'desc') {
+        return [...list].reverse();
+    }
+    if (sort === 'updated') {
+        return [...list].sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    }
+    return list;
+}
+
+const dateOf = (time) =>
+    new Date(time).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
 /**
  * Manga list panel (classic mangas.html parity): paste links from the
  * clipboard, connector picker, refresh, title filter, bookmark button for
@@ -61,6 +97,7 @@ export default function MangaPanel({ readerEnabled }) {
     const queryClient = useQueryClient();
     const { connectors, ready } = useConnectors();
     const [pattern, setPattern] = React.useState('');
+    const [sort, setSort] = React.useState(initialMangaSort);
     // the connectors that this panel is updating, by id: the busy state belongs to a connector, not to the panel
     const [updating, setUpdating] = React.useState({});
     const [pickerOpen, setPickerOpen] = React.useState(false);
@@ -133,10 +170,26 @@ export default function MangaPanel({ readerEnabled }) {
     );
 
     const total = mangaQuery.data ? mangaQuery.data.length : 0;
-    const mangas = React.useMemo(
-        () => filterMangas(mangaQuery.data || [], pattern),
-        [mangaQuery.data, pattern],
+    // a website that gives no dates is shown from A to Z, also when the last update first is chosen
+    const hasDates = React.useMemo(
+        () => (mangaQuery.data || []).some((manga) => manga.updated),
+        [mangaQuery.data],
     );
+    const shownSort = sort === 'updated' && !hasDates ? 'asc' : sort;
+    const mangas = React.useMemo(
+        () => sortMangas(filterMangas(mangaQuery.data || [], pattern), shownSort),
+        [mangaQuery.data, pattern, shownSort],
+    );
+    const nextSort =
+        shownSort === 'asc' ? 'desc' : shownSort === 'desc' && hasDates ? 'updated' : 'asc';
+    const cycleSort = () => {
+        setSort(nextSort);
+        try {
+            window.localStorage.setItem(MANGA_SORT_KEY, nextSort);
+        } catch {
+            // the order is kept for this session only
+        }
+    };
 
     // The manga that the keyboard is on (`aria-activedescendant`): the selected one when the list arrives, then where
     // the arrows go. While the list has the focus its row stays drawn, wherever the list is scrolled to.
@@ -292,6 +345,17 @@ export default function MangaPanel({ readerEnabled }) {
                 <h2 id={headingId} className="flex-1">
                     Manga List
                 </h2>
+                <button
+                    type="button"
+                    onClick={cycleSort}
+                    title={`Click to sort the mangas ${MANGA_SORT[nextSort].name}${
+                        hasDates ? '' : '\n(this website gives no dates of updates)'
+                    }`}
+                    aria-label={`Sort the mangas (now ${MANGA_SORT[shownSort].name})`}
+                    className="rk-button"
+                >
+                    <Icon name={MANGA_SORT[shownSort].icon} size={16} />
+                </button>
                 <button
                     type="button"
                     onClick={onPaste}
@@ -456,7 +520,14 @@ export default function MangaPanel({ readerEnabled }) {
                                               .join(', ')
                                         : undefined
                                 }
-                                title={`${manga.title}\n${manga.connector.label}${isDownloaded ? '\nDownloaded' : ''}`}
+                                title={[
+                                    manga.title,
+                                    manga.connector.label,
+                                    manga.updated && `Updated ${dateOf(manga.updated)}`,
+                                    isDownloaded && 'Downloaded',
+                                ]
+                                    .filter(Boolean)
+                                    .join('\n')}
                                 onClick={() => {
                                     setActive(virtual.index);
                                     selectManga(manga);

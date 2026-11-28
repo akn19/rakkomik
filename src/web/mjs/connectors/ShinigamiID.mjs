@@ -71,7 +71,12 @@ export default class ShinigamiID extends Connector {
                 this._apiRequest(`./manga/list?offset=${offset}&limit=100`),
             );
             mangas.push(
-                ...data.map((manga) => ({ id: manga.manga_id, title: manga.title.trim() })),
+                ...data.map((manga) => ({
+                    id: manga.manga_id,
+                    title: manga.title.trim(),
+                    // the time of the latest chapter: the order of the list by the last update
+                    updated: Date.parse(manga.latest_chapter_time || manga.updated_at) || undefined,
+                })),
             );
             more = data.length > 0 && meta.has_next;
         }

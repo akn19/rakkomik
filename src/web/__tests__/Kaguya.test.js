@@ -108,6 +108,33 @@ describe('Kaguya', () => {
         expect(requests[0].headers.get('x-origin')).toBe('https://01.kaguya.re');
     });
 
+    it('should give the date of the last update of a comic, for the order of the list', async () => {
+        createSite({
+            'tsuki.kaguya.re/api/v1/comics?limit=100&page=1&sort=az': () =>
+                json({
+                    success: true,
+                    data: {
+                        data: [
+                            {
+                                ...comic('a-comic', 'A Comic'),
+                                updatedAt: '2026-11-23T11:18:43.645Z',
+                            },
+                            { ...comic('b-comic', 'B Comic'), updatedAt: null },
+                        ],
+                        meta: { total: 2, page: 1, limit: 100, totalPages: 1 },
+                    },
+                }),
+        });
+        const { connector } = createConnector();
+
+        const mangas = await connector._getMangas();
+
+        expect(mangas.map((manga) => manga.updated)).toEqual([
+            Date.UTC(2026, 10, 23, 11, 18, 43, 645),
+            undefined,
+        ]);
+    });
+
     it('should name the chapters after their number and title, and mark the ones for premium members', async () => {
         createSite({ 'tsuki.kaguya.re/api/v1/comics/i-want-to-work-quietly': () => json(COMIC) });
         const { connector } = createConnector();

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import MangaPanel from '../MangaPanel.jsx';
 import { queryClient } from '../queries.js';
@@ -437,6 +437,74 @@ describe('the manga list', () => {
             expect(footerText()).toBe('Mangas: 0 / 3');
             expect(screen.queryByText(/Manga list is loading or empty/)).toBeNull();
         });
+    });
+});
+
+describe('the order of the list', () => {
+    const sortButton = () => screen.getByRole('button', { name: /^Sort the mangas/ });
+
+    afterEach(() => {
+        window.localStorage.removeItem('rakkomik.mangaSort');
+    });
+
+    // the dates of the last updates: Vagabond is the newest, Akira has none
+    function withDates() {
+        site.mangas[1].updated = Date.UTC(2026, 10, 1);
+        site.mangas[2].updated = Date.UTC(2026, 10, 27);
+    }
+
+    it('should show the list from A to Z, then Z to A, then the last update first, and from A to Z again', async () => {
+        withDates();
+        await mountLoaded();
+        expect(rows()).toEqual(['Akira', 'Berserk', 'Vagabond']);
+        expect(sortButton().getAttribute('aria-label')).toBe('Sort the mangas (now A to Z)');
+        expect(sortButton().title).toBe('Click to sort the mangas Z to A');
+        fireEvent.click(sortButton());
+        expect(rows()).toEqual(['Vagabond', 'Berserk', 'Akira']);
+        expect(sortButton().getAttribute('aria-label')).toBe('Sort the mangas (now Z to A)');
+        fireEvent.click(sortButton());
+        // the manga without a date comes last
+        expect(rows()).toEqual(['Vagabond', 'Berserk', 'Akira']);
+        expect(sortButton().getAttribute('aria-label')).toBe(
+            'Sort the mangas (now last update first)',
+        );
+        expect(sortButton().querySelector('svg.lucide-clock')).not.toBeNull();
+        fireEvent.click(sortButton());
+        expect(rows()).toEqual(['Akira', 'Berserk', 'Vagabond']);
+    });
+
+    it('should leave out the last update first for a website that gives no dates, and say why', async () => {
+        await mountLoaded();
+        fireEvent.click(sortButton());
+        expect(sortButton().title).toBe(
+            'Click to sort the mangas A to Z\n(this website gives no dates of updates)',
+        );
+        fireEvent.click(sortButton());
+        expect(rows()).toEqual(['Akira', 'Berserk', 'Vagabond']);
+    });
+
+    it('should remember the order, and show a website without dates from A to Z when the last update first was chosen', async () => {
+        withDates();
+        window.localStorage.setItem('rakkomik.mangaSort', 'updated');
+        await mountLoaded('Vagabond');
+        expect(rows()).toEqual(['Vagabond', 'Berserk', 'Akira']);
+        cleanup();
+        delete site.mangas[1].updated;
+        delete site.mangas[2].updated;
+        await mountLoaded();
+        expect(rows()).toEqual(['Akira', 'Berserk', 'Vagabond']);
+        expect(sortButton().getAttribute('aria-label')).toBe('Sort the mangas (now A to Z)');
+        fireEvent.click(sortButton());
+        expect(window.localStorage.getItem('rakkomik.mangaSort')).toBe('desc');
+    });
+
+    it('should name the date of the last update in the tooltip of a manga', async () => {
+        withDates();
+        await mountLoaded();
+        expect(screen.getByText('Vagabond').getAttribute('title')).toBe(
+            `Vagabond\n${site.label}\nUpdated 27 Nov 2026`,
+        );
+        expect(screen.getByText('Akira').getAttribute('title')).toBe(`Akira\n${site.label}`);
     });
 });
 

@@ -65,7 +65,14 @@ export default class Kaguya extends Connector {
                 this._apiRequest(`comics?limit=100&page=${page}&sort=az`),
             );
             last = data.meta.totalPages;
-            mangas.push(...data.data.map(({ slug, title }) => ({ id: slug, title: title.trim() })));
+            mangas.push(
+                ...data.data.map(({ slug, title, updatedAt }) => ({
+                    id: slug,
+                    title: title.trim(),
+                    // the order of the list by the last update
+                    updated: Date.parse(updatedAt) || undefined,
+                })),
+            );
         }
         return mangas;
     }

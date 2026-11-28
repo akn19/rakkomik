@@ -336,6 +336,16 @@ describe('getMangas', () => {
         expect(connector.mangaCache).toBe(mangas);
     });
 
+    it('should hand on the date of the last update that the connector gave, and nothing for a manga without one', async () => {
+        await stored(
+            { id: '/1', title: 'Bleach', updated: Date.UTC(2026, 10, 27) },
+            { id: '/2', title: 'Naruto' },
+        );
+        const { mangas } = await getMangas(createSite());
+        expect(mangas.map((manga) => manga.updated)).toEqual([Date.UTC(2026, 10, 27), undefined]);
+        expect(Object.hasOwn(mangas[1], 'updated')).toBe(false);
+    });
+
     it('should hand out the list as a promise as well', async () => {
         await stored({ id: '/1', title: 'Bleach' });
         const callback = vi.fn();

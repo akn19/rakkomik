@@ -264,7 +264,12 @@ export default class Connector {
             .then((mangas) => {
                 // de-serialize mangas into objects
                 this.mangaCache = mangas.map((manga) => {
-                    return new Manga(this, manga.id, manga.title);
+                    const entry = new Manga(this, manga.id, manga.title);
+                    // the date of the last update on the website (milliseconds), for a connector that gives it
+                    if (manga.updated) {
+                        entry.updated = manga.updated;
+                    }
+                    return entry;
                 });
                 return Promise.resolve(this.mangaCache);
             })
