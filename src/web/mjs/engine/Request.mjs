@@ -165,21 +165,23 @@ export default class Request {
      * it will be closed after injecting the script (or after 60 seconds in case an error occured).
      * The window has the web security of a browser: the check of Cloudflare does not finish without it, and a page of a
      * site that is not let through stays blank. A script that has to read across origins turns it off with
-     * `preferences` (`{ webSecurity: false }`).
+     * `preferences` (`{ webSecurity: false }`). A page that takes the blocked advertisements for a blocking extension and
+     * closes itself is loaded without the list of blocked addresses (`{ blacklist: false }`).
      */
     async fetchUI(request, injectionScript, timeout, images, preferences) {
+        const { blacklist = true, ...options } = preferences || {};
         return window.hakuneko.fetch({
             url: request.url,
             loadOptions: this._extractRequestOptions(request),
             runtimeScript: injectionScript,
             domPreparationScript: this._domPreparationScript,
             scrapingCheckScript: this._scrapingCheckScript,
-            blacklist: Engine.Blacklist.patterns,
+            blacklist: blacklist ? Engine.Blacklist.patterns : [],
             preferences: {
                 nodeIntegration: false,
                 webSecurity: true,
                 images: images || false,
-                ...preferences,
+                ...options,
             },
             timeout: timeout || 60000,
             interactiveAfter: this.interactiveAfter,

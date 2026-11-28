@@ -60,7 +60,9 @@ headers. The `x-` headers (`x-referer`, `x-origin`, `x-cookie`, `x-user-agent`, 
 the main process, see [architecture](architecture.md#requests-and-interstitials). Interstitials are handled below
 `fetch()`; a connector does not deal with them. A connector for a site that needs no cookie from its pages overrides
 `_initializeConnector()` with nothing: the default loads the home page of the site in a window to get the cookies of its
-checks, and a page that takes that window for a browser with a blocked extension (Lunar does) closes it.
+checks, and a page that takes a window with blocked advertisements for a browser with a blocking extension (Lunar does)
+closes it. `Engine.Request.fetchUI` loads such a page without the list of blocked addresses with the preference
+`{ blacklist: false }`.
 
 ## Images that need more than a link
 

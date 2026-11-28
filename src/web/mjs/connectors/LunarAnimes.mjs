@@ -1,613 +1,177 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
-import {
-    sha256Bytes,
-    base64ToBytes,
-    bytesToBase64,
-    bytesToUtf8,
-    utf8ToBytes,
-    aesCbcDecrypt,
-} from '../engine/Crypto.mjs';
+import { base64ToBytes } from '../engine/Crypto.mjs';
 
 /*
- * Lunar (https://lunarx.to) protects the images of a chapter: a client component of the page of the chapter makes two seed
- * strings (its code runs in a window of the site), a token made from them names the chapter, and the answer is an encrypted
- * list of the images. The request of that list carries the proof of a key pair that the client makes up by itself (only that
- * one: a key that signed other requests gets fake images), and a Turnstile token from time to time. Some images come with a
- * veil: patches that cover the banners burned into them, drawn over the image as the reader of the site does.
- * This is the port of the extension of Keiyoushi (all/lunaranime: LunarAnime, LunarDecryptor, LunarSerenity, VeilInterceptor,
- * Dto, lunar-seed-runtime.js).
+ * Lunar (https://lunarx.to) hands out the images of a chapter to its own reader only, and to an account that is logged in.
+ * The page of the chapter is loaded in a window of the application, and the list of its images is read from the state of
+ * the reader (React), as the extension of Keiyoushi (all/lunaranime: LunarAnime, lunar-reader.js) does. The page shows a
+ * check of Cloudflare (Turnstile) that does not finish in a hidden window: when it stays, the page is loaded again in a
+ * window that is shown, where it finishes, or where the visitor does it. Some images come with a veil: patches that cover
+ * the banners burned into them, drawn over the image as the reader of the site does (VeilInterceptor).
  */
 
-const SEPARATOR = '\u0001';
-const THUMBPRINT_SEPARATOR = '\u0002';
-const ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-const NONCE_LENGTH = 12;
-const PROOF_HEADER = 'cant-catch-this-monkey';
-// the images that are made up for a visitor who is not verified
-const DECOY_PATH = '/api/cdn/p/';
-// the pages between the pages (advertisements): a real list has them, a fake one has none
+// the pages between the pages (advertisements)
 const INTERSTITIAL_PATH = '/api/manga/pg/';
 // the vault answers 503 while it prepares a file: the reader of the site asks again after 600 ms, 1200 ms, ...
 const RETRY_STEP = 600;
 const PAGE_RETRIES = 4;
 const VEIL_RETRIES = 3;
-const DEFAULT_CLEARANCE_TTL = 300;
-const CLEARANCE_MARGIN = 30;
+// how long the reader is given, how long a check may stay before the window is shown, and how long the visitor then has
+const READ_TIMEOUT = 60000;
+const CHECK_GRACE = 5000;
+const CHECK_TIMEOUT = 180000;
+const POLL_INTERVAL = 500;
+// the loading of the page, on top of the time of the script
+const LOAD_MARGIN = 30000;
 
-// what the window of the check shows while it runs (the check is shown in it, and the visitor can do it there)
-const CHECK_PAGE = (
-    host,
-) => `<!DOCTYPE html><html><head><meta charset="utf-8"><title>RakKomik: check of ${host}</title>
-<style>
-body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1em; font: 16px system-ui, sans-serif; background: #1b1b1b; color: #eee; }
-p { max-width: 28em; margin: 0; text-align: center; }
-</style></head><body>
-<p>RakKomik does the check of ${host} that is needed to download the chapter.</p>
-<div id="check"></div>
-<p>This window closes when the check is done. If the check asks for something, do it here.</p>
-</body></html>`;
+const LOGIN_MESSAGE =
+    'Lunar gives its chapters to an account that is logged in: log in with the login button of Lunar Animes in the list of the websites (the page opens in RakKomik), then download the chapter again.';
 
-// ============================== Encoding ===============================
-
-function base64UrlEncode(bytes) {
-    return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+// ================================ Reader ================================
 
 /**
- * The decoding of Android: the padding is optional, any other character that is not of the alphabet is an error.
+ * The script of keiyoushi (lunar-reader.js) that reads the state of the reader of the page, for a chapter: its images
+ * (`{ pages: [{ url, veil }] }`), the price of a chapter that is unlocked with ad points (`{ price, balance }`), why the
+ * site refuses it (`{ reason, message }`), or whether the page shows a check (`{ check, turnstile, area }`).
  */
-function base64Decode(text) {
-    const clean = String(text).replace(/\s+/g, '').replace(/=+$/, '');
-    if (/[^A-Za-z0-9+/]/.test(clean) || clean.length % 4 === 1) {
-        throw new Error('Invalid base64!');
-    }
-    return base64ToBytes(clean.padEnd(Math.ceil(clean.length / 4) * 4, '='));
-}
+export const READER = String.raw`(function (slug, chapter, lang) {
+    const SKIP = new Set(['return', 'child', 'sibling', 'alternate', '_owner', 'stateNode', 'ref']);
+    const MAX_DEPTH = 5;
 
-function randomInt(bound) {
-    return crypto.getRandomValues(new Uint32Array(1))[0] % bound;
-}
-
-function randomString(length, random) {
-    let text = '';
-    for (let index = 0; index < length; index++) {
-        text += ALPHABET[random(ALPHABET.length)];
+    function isThisChapter(value, withSlug) {
+        const fields = Object.values(value).map(String);
+        return fields.includes(chapter) && fields.includes(lang) && (!withSlug || fields.includes(slug));
     }
-    return text;
-}
 
-// ========================= Flight data of Next.js ==========================
+    function isPageList(value) {
+        if (!Array.isArray(value.images) || value.images.length === 0) return false;
+        if (!value.images.every((image) => image && typeof image.url === 'string')) return false;
+        if (value.images.every((image) => image.url.includes('/api/cdn/p/'))) return false;
+        return isThisChapter(value, true);
+    }
 
-const FLIGHT_PUSH = /self\.__next_f\.push\(\s*(\[[\s\S]*\])\s*\)\s*;?\s*$/;
-const NEWLINE = 0x0a;
-const COLON = 0x3a;
-const COMMA = 0x2c;
-const TEXT_ROW = 0x54;
+    function isPointsLock(value) {
+        return typeof value.price === 'number' && 'balance' in value && isThisChapter(value, false);
+    }
 
-/**
- * The rows of the flight data of a page, in their order: `<id>:<value>`, where a value is a line, or `T<length>,<text>`
- * with the length of the text in bytes of UTF-8. Every push is a slice of one stream, cut anywhere (often in the middle
- * of a row), so the slices are joined first: `[1, text]` carries text, `[3, base64]` bytes, the other kinds no data.
- * @param {string[]} scripts the text of the scripts of the page that have no source
- * @returns {{id: string, value: string}[]}
- */
-export function flightRows(scripts) {
-    const parts = [];
-    for (const script of scripts.filter((text) => text.includes('self.__next_f.push'))) {
-        try {
-            const pushed = JSON.parse(FLIGHT_PUSH.exec(script.trim())[1]);
-            if (pushed[0] === 1 && typeof pushed[1] === 'string') {
-                parts.push(utf8ToBytes(pushed[1]));
-            } else if (pushed[0] === 3 && typeof pushed[1] === 'string') {
-                parts.push(base64ToBytes(pushed[1]));
-            }
-        } catch {
-            /* a script of another kind */
-        }
+    function isDenial(value) {
+        return typeof value.reason === 'string' && typeof value.message === 'string';
     }
-    const bytes = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-    parts.reduce((offset, part) => {
-        bytes.set(part, offset);
-        return offset + part.length;
-    }, 0);
 
-    const rows = [];
-    let position = 0;
-    while (position < bytes.length) {
-        if (bytes[position] === NEWLINE) {
-            position++;
-            continue;
-        }
-        const colon = bytes.indexOf(COLON, position);
-        if (colon === -1) {
-            break;
-        }
-        const id = bytesToUtf8(bytes.subarray(position, colon));
-        position = colon + 1;
-        let end;
-        if (bytes[position] === TEXT_ROW) {
-            const comma = bytes.indexOf(COMMA, position);
-            const length = parseInt(bytesToUtf8(bytes.subarray(position + 1, comma)), 16);
-            position = comma + 1;
-            end = Math.min(bytes.length, position + (Number.isNaN(length) ? 0 : length));
-        } else {
-            end = bytes.indexOf(NEWLINE, position);
-            end = end === -1 ? bytes.length : end;
-        }
-        rows.push({ id, value: bytesToUtf8(bytes.subarray(position, end)) });
-        position = end;
-    }
-    return rows;
-}
+    function find(root) {
+        const found = {};
+        const seen = new Map();
 
-// ================================ Seeds ================================
-
-/**
- * The props of an element of a client component (`["$", "$L<id>", key, props]`) that can be the seeds: texts only.
- */
-function seedProps(element) {
-    if (element.length !== 4 || element[0] !== '$') {
-        return null;
-    }
-    if (typeof element[1] !== 'string' || !element[1].startsWith('$L')) {
-        return null;
-    }
-    const props = element[3];
-    if (props === null || typeof props !== 'object' || Array.isArray(props)) {
-        return null;
-    }
-    const values = Object.values(props);
-    return values.length > 0 && values.every((value) => typeof value === 'string') ? props : null;
-}
-
-function forEachSeedElement(element, visit) {
-    if (Array.isArray(element)) {
-        const props = seedProps(element);
-        if (props) {
-            visit(element[1].substring(2), props);
-        }
-        element.forEach((entry) => forEachSeedElement(entry, visit));
-    } else if (element !== null && typeof element === 'object') {
-        Object.values(element).forEach((entry) => forEachSeedElement(entry, visit));
-    }
-}
-
-// the row of an id that is in effect at a row: the ids repeat across the flight streams of a page
-function rowBefore(rows, id, index) {
-    for (let at = index - 1; at >= 0; at--) {
-        if (rows[at].id === id) {
-            return { at, value: rows[at].value };
-        }
-    }
-    return null;
-}
-
-/**
- * The client component of a reference: its row is `I[<module id>, [<chunks>], ...]`, and a chunk is a path or a reference
- * (`$<id>`) to a row that holds the path.
- */
-function componentAt(rows, id, index, pageUrl) {
-    const row = rowBefore(rows, id, index);
-    if (!row || !row.value.startsWith('I[')) {
-        return null;
-    }
-    let reference;
-    try {
-        reference = JSON.parse(row.value.substring(1));
-    } catch {
-        return null;
-    }
-    const chunkUrls = [];
-    for (const chunk of reference[1] || []) {
-        let path = chunk;
-        if (chunk.startsWith('$')) {
-            const holder = rowBefore(rows, chunk.substring(1), row.at);
+        function read(value, key) {
             try {
-                path = holder && JSON.parse(holder.value);
+                return value[key];
             } catch {
-                path = null;
+                return undefined;
             }
         }
-        if (typeof path !== 'string') {
-            return null;
-        }
-        chunkUrls.push(new URL(path, pageUrl).href);
-    }
-    return { moduleId: reference[0], chunkUrls };
-}
 
-/**
- * The seeds come from a client component of the reader: it is given props under names that change with each response, and
- * its code makes the two seeds of them. These are the components of the page that are given texts only, each with its
- * code (module and chunks) and the props that it was given, the ones given the most first.
- * @param {{id: string, value: string}[]} rows the rows of the flight data of the page
- * @param {string} pageUrl the address of the page, that the paths of the chunks are relative to
- * @returns {{moduleId: *, chunkUrls: string[], candidates: Object<string, string>[]}[]}
- */
-export function seedGroups(rows, pageUrl) {
-    const groups = new Map();
-    rows.forEach((row, index) => {
-        if (!row.value.startsWith('[') && !row.value.startsWith('{')) {
-            return;
-        }
-        let element;
-        try {
-            element = JSON.parse(row.value);
-        } catch {
-            return;
-        }
-        forEachSeedElement(element, (reference, props) => {
-            const component = componentAt(rows, reference, index, pageUrl);
-            if (!component) {
+        function scan(value, depth) {
+            if (!value || typeof value !== 'object' || depth > MAX_DEPTH || seen.get(value) <= depth) return;
+            seen.set(value, depth);
+            // the windows of other frames throw when they are touched
+            let keys;
+            try {
+                if (value instanceof Node || value.$$typeof) return;
+                if (!Array.isArray(value)) {
+                    if (!found.pages && isPageList(value)) found.pages = value.images;
+                    if (!found.lock && isPointsLock(value)) found.lock = value;
+                    if (!found.denial && isDenial(value)) found.denial = value;
+                }
+                keys = Object.keys(value);
+            } catch {
                 return;
             }
-            const key = JSON.stringify([component.moduleId, component.chunkUrls]);
-            if (!groups.has(key)) {
-                groups.set(key, { ...component, candidates: [] });
-            }
-            groups.get(key).candidates.push(props);
-        });
-    });
-    const size = (group) =>
-        group.candidates.reduce((sum, props) => sum + Object.keys(props).length, 0);
-    return [...groups.values()].sort((a, b) => size(b) - size(a));
-}
-
-/**
- * Runs in a page of the site with the groups of `seedGroups`: it loads the chunks of a component into a registry of its
- * own (they register with TURBOPACK.push), runs the module of the component with what the code of a component needs,
- * calls it with each of the props, and takes the two texts that the component hands on as `(0, axis)` and `(1, pitch)`.
- * It answers `[axis, pitch]`, or `null`. The script of the extension of Keiyoushi (all/lunaranime, lunar-seed-runtime.js).
- */
-export const SEED_RUNTIME = String.raw`(function (groups) {
-    const registry = {};
-    const cache = {};
-    const captured = [null, null];
-    const wrapped = new WeakSet();
-    const loaded = new Set();
-    let activeUrls = [];
-    let activeIndex = -1;
-
-    function record(args) {
-        if (args.length >= 2 && typeof args[1] === 'string') {
-            if (args[0] === 0) {
-                captured[0] = args[1];
-            } else if (args[0] === 1) {
-                captured[1] = args[1];
+            for (const key of keys) {
+                if (!SKIP.has(key)) scan(read(value, key), depth + 1);
             }
         }
-    }
 
-    function wrap(namespace) {
-        if (!namespace || wrapped.has(namespace)) {
-            return namespace;
-        }
-        wrapped.add(namespace);
-        const keys = Object.keys(namespace);
-        for (let i = 0; i < keys.length; i++) {
-            const original = namespace[keys[i]];
-            if (typeof original === 'function') {
-                namespace[keys[i]] = new Proxy(original, {
-                    apply(target, self, args) {
-                        record(args);
-                        return Reflect.apply(target, self, args);
-                    },
-                });
+        const fibers = [root];
+        while (fibers.length && !found.pages) {
+            const fiber = fibers.pop();
+            scan(fiber.memoizedProps, 0);
+            for (let hook = fiber.memoizedState; hook && typeof hook === 'object' && 'next' in hook; hook = hook.next) {
+                scan(hook.memoizedState, 0);
             }
+            if (fiber.sibling) fibers.push(fiber.sibling);
+            if (fiber.child) fibers.push(fiber.child);
         }
-        return namespace;
+        return found;
     }
 
-    function loadNext() {
-        while (activeIndex >= 0) {
-            const url = activeUrls[activeIndex];
-            activeIndex -= 1;
-            if (loaded.has(url)) {
-                continue;
-            }
-            const xhr = new XMLHttpRequest();
-            xhr.open('GET', url, false);
-            xhr.send();
-            if (xhr.status >= 200 && xhr.status < 300) {
-                loaded.add(url);
-                (0, eval)(xhr.responseText);
-                return true;
-            }
-            return false;
-        }
-        return false;
-    }
+    const key = Object.keys(document.body).find((name) => name.startsWith('__reactFiber$'));
+    if (!key) return { check: false };
+    let root = document.body[key];
+    while (root.return) root = root.return;
 
-    function ensure(id) {
-        while (!registry[id]) {
-            if (!loadNext()) {
-                return false;
-            }
-        }
-        return true;
+    const found = find(root);
+    if (found.pages) {
+        return { pages: found.pages.map((image) => ({ url: image.url, veil: typeof image.veil === 'string' ? image.veil : null })) };
     }
+    if (found.lock) return { price: found.lock.price, balance: found.lock.balance };
+    if (found.denial) return { reason: found.denial.reason, message: found.denial.message };
 
-    function standin(id) {
-        return new Proxy(
-            {},
-            {
-                get(target, name) {
-                    if (typeof name !== 'string') {
-                        return undefined;
-                    }
-                    if (/^use(Layout|Insertion)?Effect$/.test(name)) {
-                        return (effect) => {
-                            effect();
-                        };
-                    }
-                    if (name === 'useMemo') {
-                        return (fn) => fn();
-                    }
-                    if (name === 'useState') {
-                        return (init) => [typeof init === 'function' ? init() : init, () => {}];
-                    }
-                    if (name === 'useRef') {
-                        return (init) => ({ current: init });
-                    }
-                    if (/^use/.test(name) || name === 'memo' || name === 'forwardRef') {
-                        return (value) => value;
-                    }
-                    if (ensure(id)) {
-                        return importNs(id)[name];
-                    }
-                    return undefined;
-                },
-            },
-        );
-    }
-
-    function run(id) {
-        if (cache[id]) {
-            return cache[id];
-        }
-        const factory = registry[id];
-        if (!factory) {
-            const empty = { esm: {}, cjs: undefined, usedS: false };
-            cache[id] = empty;
-            return empty;
-        }
-        const esm = {};
-        let usedS = false;
-        const moduleObject = { exports: {} };
-        const current = {};
-        cache[id] = current;
-        const context = {
-            i(dependency) {
-                return importNs(dependency);
-            },
-            r(dependency) {
-                ensure(dependency);
-                const dep = run(dependency);
-                return dep.usedS ? dep.esm : dep.cjs;
-            },
-            s(list) {
-                usedS = true;
-                for (let k = 0; k < list.length; k += 3) {
-                    esm[list[k]] = list[k + 2];
-                }
-            },
-            v(value) {
-                moduleObject.exports = value;
-            },
-            e: globalThis,
-            g: globalThis,
-            A(dependency) {
-                return {
-                    then() {
-                        return importNs(dependency);
-                    },
-                };
-            },
-            n: undefined,
-            L: '',
-        };
-        factory(context, moduleObject, moduleObject);
-        current.esm = esm;
-        current.cjs = moduleObject.exports;
-        current.usedS = usedS;
-        return current;
-    }
-
-    function importNs(id) {
-        if (!registry[id]) {
-            return standin(id);
-        }
-        const module = run(id);
-        if (module.usedS) {
-            return wrap(module.esm);
-        }
-        const namespace = wrap(module.cjs);
-        if (namespace && namespace.default === undefined) {
-            namespace.default = namespace;
-        }
-        return namespace;
-    }
-
-    globalThis.TURBOPACK = {
-        push(entry) {
-            for (let k = 1; k < entry.length; k += 2) {
-                registry[entry[k]] = entry[k + 1];
-            }
-        },
+    const visible = (selector) =>
+        [...document.querySelectorAll(selector)].some((widget) => (widget.parentElement || widget).getBoundingClientRect().height > 0);
+    const puzzle = 'iframe[src*="hcaptcha"][src*="frame=challenge"]';
+    const puzzleOpen = [...document.querySelectorAll(puzzle)].some((frame) => frame.getBoundingClientRect().height > 0);
+    const turnstile = visible('input[name="cf-turnstile-response"]');
+    return {
+        check: turnstile || puzzleOpen || visible('textarea[name="h-captcha-response"], iframe[src*="hcaptcha"]'),
+        turnstile,
+        area: puzzleOpen ? puzzle : null,
     };
-
-    for (let g = 0; g < groups.length; g++) {
-        const group = groups[g];
-        activeUrls = group.chunkUrls;
-        activeIndex = group.chunkUrls.length - 1;
-        if (!ensure(group.moduleId)) {
-            continue;
-        }
-        const component = run(group.moduleId).esm.default;
-        if (typeof component !== 'function') {
-            continue;
-        }
-        const candidates = group.candidates;
-        for (let i = 0; i < candidates.length; i++) {
-            captured[0] = null;
-            captured[1] = null;
-            try {
-                component(candidates[i]);
-            } catch (error) {
-                continue;
-            }
-            if (captured[0] && captured[1]) {
-                return [captured[0], captured[1]];
-            }
-        }
-    }
-    return null;
 })`;
 
 /**
- * The text of the scripts of a page that have no source. What is inside of a script is raw text, so it cannot hold a closing tag.
- * @param {string} html
- * @returns {string[]}
- */
-export function inlineScripts(html) {
-    return [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
-        .filter(([, attributes]) => !/\ssrc\s*=/i.test(' ' + attributes))
-        .map(([, , text]) => text);
-}
-
-// ============================ Token and session ============================
-
-/**
- * The key of a token is blended from both seeds.
- */
-function blendKey(axis, pitch) {
-    const digest = sha256Bytes(axis + SEPARATOR + pitch);
-    const size = Math.max(axis.length, pitch.length);
-    return Array.from(
-        { length: size },
-        (_, index) =>
-            (axis.charCodeAt(index % axis.length) ^
-                pitch.charCodeAt(index % pitch.length) ^
-                digest[index % 32] ^
-                ((83 * index + 29) & 0xff)) &
-            0xff,
-    );
-}
-
-/**
- * The nonce of a token: it goes into the key of the answer (`unpackSession`) and into the check of the site.
- */
-export function newNonce(random = randomInt) {
-    return randomString(NONCE_LENGTH, random);
-}
-
-/**
- * `mint()` of the bundle of the site: a payload with the time that names the chapter, encrypted with a stream of the blended
- * key.
- * @param {{axis: string, pitch: string}} seeds
+ * The script of the window of a chapter: it reads the reader every half second until it has the images, a lock or a
+ * refusal. It gives up on a check that stays longer than `grace` (0: never, the window is shown), and on the whole after
+ * `timeout`, with what it saw last (`timeout: true`).
  * @param {string} slug
  * @param {string} chapter
- * @param {string} nonce see `newNonce`
- * @param {{now?: number, random?: function(number): number}} [options] a clock and a source of random numbers
- * @returns {string} the token
+ * @param {string} lang
+ * @param {{ timeout: number, grace: number }} limits [ms]
+ * @returns {string}
  */
-export function mintToken(
-    seeds,
-    slug,
-    chapter,
-    nonce,
-    { now = Date.now(), random = randomInt } = {},
-) {
-    const key = blendKey(seeds.axis, seeds.pitch);
-    if (!key.length) {
-        throw new Error('Failed to derive chapter key!');
-    }
-    const timestamp = Math.floor(now / 1000).toString(16);
-    const payload = `${timestamp}|${nonce}|${slug}|${chapter}|${randomString(6, random)}`;
-    const offset = random(256);
-    const bytes = [offset];
-    for (let index = 0; index < payload.length; index++) {
-        bytes.push(
-            (payload.charCodeAt(index) ^
-                key[(index + offset) % key.length] ^
-                ((offset + 83 * index) & 0xff)) &
-                0xff,
-        );
-    }
-    return base64UrlEncode(Uint8Array.from(bytes));
-}
-
-/**
- * The answer is AES-CBC (no vector) with a key from the first seed, the nonce of the token and, when the server wants it,
- * the thumbprint of the key of the proof.
- * @returns {Promise<string>} the JSON text
- */
-export async function unpackSession(sessionData, seeds, nonce, thumbprint) {
-    const cipher = base64Decode(sessionData.replace(/-/g, '+').replace(/_/g, '/'));
-    const base = seeds.axis + SEPARATOR + nonce;
-    for (const material of [base + THUMBPRINT_SEPARATOR + thumbprint, base]) {
-        let plain;
-        try {
-            plain = bytesToUtf8(
-                await aesCbcDecrypt(cipher, sha256Bytes(material), new Uint8Array(16)),
-            );
-        } catch {
-            continue;
-        }
-        if (plain.startsWith('{') || plain.startsWith('[')) {
-            return plain;
-        }
-    }
-    throw new Error('Failed to decrypt chapter session data!');
-}
-
-// ================================= Proof =================================
-
-/**
- * The key pair of the proof (the "Serenity" of the site) is made up by the client and never issued by the server. The
- * thumbprint (RFC 7638) of its public key is more key material for the session.
- */
-export async function createProofKey() {
-    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
-        'sign',
-        'verify',
-    ]);
-    const { x, y } = await crypto.subtle.exportKey('jwk', pair.publicKey);
-    return {
-        privateKey: pair.privateKey,
-        x,
-        y,
-        thumbprint: base64UrlEncode(
-            sha256Bytes(`{"crv":"P-256","kty":"EC","x":"${x}","y":"${y}"}`),
-        ),
-    };
-}
-
-/**
- * A DPoP proof (JWT, ES256) for the request: it names the method and the address without the query.
- */
-export async function createProof(key, method, url, now = Date.now()) {
-    const target = new URL(url);
-    const header = JSON.stringify({
-        alg: 'ES256',
-        typ: 'dpop+jwt',
-        jwk: { kty: 'EC', crv: 'P-256', x: key.x, y: key.y },
-    });
-    const payload = JSON.stringify({
-        htu: `${target.protocol}//${target.hostname}${target.pathname}`,
-        htm: method.toUpperCase(),
-        iat: Math.floor(now / 1000),
-        jti: crypto.randomUUID(),
-    });
-    const input = `${base64UrlEncode(utf8ToBytes(header))}.${base64UrlEncode(utf8ToBytes(payload))}`;
-    // WebCrypto signs as r and s one after the other, the form that JOSE wants (a DER sequence is what other APIs give)
-    const signature = await crypto.subtle.sign(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        key.privateKey,
-        utf8ToBytes(input),
-    );
-    return `${input}.${base64UrlEncode(new Uint8Array(signature))}`;
+export function readerScript(slug, chapter, lang, { timeout, grace }) {
+    return `new Promise((resolve) => {
+        const read = ${READER};
+        const started = Date.now();
+        let checkSince = 0;
+        const poll = () => {
+            let state;
+            try {
+                state = read(${JSON.stringify(slug)}, ${JSON.stringify(chapter)}, ${JSON.stringify(lang)});
+            } catch (error) {
+                state = { check: false };
+            }
+            if (state.pages || state.price != null || state.reason) {
+                resolve(state);
+                return;
+            }
+            if (state.check) {
+                checkSince = checkSince || Date.now();
+                if (${grace} > 0 && Date.now() - checkSince >= ${grace}) {
+                    resolve(state);
+                    return;
+                }
+            } else {
+                checkSince = 0;
+            }
+            if (Date.now() - started >= ${timeout}) {
+                resolve({ ...state, timeout: true });
+                return;
+            }
+            setTimeout(poll, ${POLL_INTERVAL});
+        };
+        poll();
+    })`;
 }
 
 // ================================= Veil =================================
@@ -691,14 +255,12 @@ export default class LunarAnimes extends Connector {
         this.url = 'https://lunarx.to';
         this.apiUrl = 'https://api.lunarx.to';
         this.cdnUrl = 'https://vault.lunarx.to';
+        this.links = {
+            login: 'https://lunarx.to/login',
+        };
         this.requestOptions.headers.set('x-referer', this.url + '/');
 
-        // the key of the proof, made when it is needed and made again when the server turns it down
-        this._proofKey = undefined;
-        // what the server knows about a manga after a verification: the thumbprint of the key and when it ends
-        this._clearances = new Map();
-        this._siteKey = undefined;
-        // the chapters that run together are asked one after the other, so that a verification is shared
+        // the chapters are read one after the other: one window of the site at a time
         this._turn = Promise.resolve();
         // keiyoushi: rateLimit(2) for the host of the API, rateLimit(4) for the CDN
         this._limits = {
@@ -713,8 +275,8 @@ export default class LunarAnimes extends Connector {
 
     /**
      * The page of the site is not loaded in a window to get the connector going, as the other connectors do: the API needs
-     * nothing from it, and the page takes such a window for a browser with a blocked extension, shows a page that says so and
-     * closes the window.
+     * nothing from it, and with the list of blocked addresses of the window, the page takes it for a browser with a blocking
+     * extension and closes it.
      */
     async _initializeConnector() {}
 
@@ -738,47 +300,22 @@ export default class LunarAnimes extends Connector {
         return turn;
     }
 
-    _ensureProofKey() {
-        if (!this._proofKey) {
-            this._proofKey = createProofKey().catch((error) => {
-                this._proofKey = undefined;
-                throw error;
-            });
-        }
-        return this._proofKey;
-    }
-
     /**
-     * A request to the API. Only the request of the list of the images carries the proof (`proof`), as in the reader of the
-     * site: a key that signed other requests gets fake images. When the server turns the key down (403 that says
-     * "validate") the site makes a new key pair, and so does this: the request is sent once more.
+     * The limit that a request to `url` falls under, if any.
+     * @param {string} url
+     * @returns {'api'|'cdn'|undefined}
      */
-    async _api(url, { method = 'GET', body, headers = {}, proof = false } = {}, again = true) {
-        await this._throttle('api');
-        const all = new Headers(this.requestOptions.headers);
-        for (const [name, value] of Object.entries(headers)) {
-            all.set(name, value);
+    _limitOf(url) {
+        const host = new URL(url).host;
+        if (host === new URL(this.cdnUrl).host) {
+            return 'cdn';
         }
-        if (proof) {
-            all.set(PROOF_HEADER, await createProof(await this._ensureProofKey(), method, url));
-        }
-        const response = await this._countedFetch(
-            new Request(url, { ...this.requestOptions, method, headers: all, body }),
-        );
-        if (
-            proof &&
-            again &&
-            response.status === 403 &&
-            /validate/i.test(await response.clone().text())
-        ) {
-            this._proofKey = undefined;
-            return this._api(url, { method, body, headers, proof }, false);
-        }
-        return response;
+        return host === new URL(this.apiUrl).host ? 'api' : undefined;
     }
 
-    async _apiJSON(url, init) {
-        const response = await this._api(url, init);
+    async _apiJSON(url) {
+        await this._throttle('api');
+        const response = await this._countedFetch(new Request(url, this.requestOptions));
         if (!response.ok) {
             throw new Error(
                 `Failed to receive content from "${url}" (status: ${response.status}) - ${response.statusText}`,
@@ -870,215 +407,7 @@ export default class LunarAnimes extends Connector {
     // ================================ Pages ================================
 
     /**
-     * A request whose answer does not matter, only that the site has been asked.
-     */
-    async _notify(url, init = {}) {
-        try {
-            const response = await this._api(url, init);
-            await response.arrayBuffer();
-        } catch {
-            /* nothing to do */
-        }
-    }
-
-    /**
-     * Required before the list of the images is asked for: without it the list is fake.
-     */
-    _unlockChapter(slug) {
-        return this._notify(`${this.apiUrl}/api/manga/chapter-lock/${slug}`);
-    }
-
-    /**
-     * The view of the chapter, counted once its images arrived (as the reader of the site does).
-     */
-    _countView(slug, number, language) {
-        return this._notify(`${this.apiUrl}/api/manga/chapter/view`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ slug, chapter: number, language }),
-        });
-    }
-
-    /**
-     * The seeds of a chapter: its page names the client components that are given texts only (`seedGroups`), and the code
-     * of the site makes the seeds of them in a window of the site (`SEED_RUNTIME`), on a plain document (its manifest).
-     * @param {string} html the page of the chapter
-     * @param {string} pageUrl its address
-     * @returns {Promise<{axis: string, pitch: string}>}
-     */
-    async _seeds(html, pageUrl) {
-        const groups = seedGroups(flightRows(inlineScripts(html)), pageUrl);
-        if (groups.length === 0) {
-            throw new Error('Failed to find payload seeds!');
-        }
-        const request = new Request(this.url + '/manifest.json', this.requestOptions);
-        const pair = await Engine.Request.fetchUI(
-            request,
-            `(${SEED_RUNTIME})(${JSON.stringify(groups)})`,
-            15000,
-        );
-        if (!Array.isArray(pair) || !pair[0] || !pair[1]) {
-            throw new Error('Failed to find payload seeds!');
-        }
-        return { axis: pair[0], pitch: pair[1] };
-    }
-
-    async _loadSiteKey() {
-        if (!this._siteKey) {
-            const config = await this._apiJSON(`${this.apiUrl}/api/captcha/config`);
-            if (!config.manga_turnstile_sitekey) {
-                throw new Error('The site gave no key for its check!');
-            }
-            this._siteKey = config.manga_turnstile_sitekey;
-        }
-        return this._siteKey;
-    }
-
-    /**
-     * The check of the site (Cloudflare Turnstile) runs in a window on a plain document of the site (its manifest): the pages of
-     * the site take a window of this kind for one with an extension and show a page of their own instead. The window is shown
-     * while it runs, because the check does not finish in a hidden one, and it keeps the web security and the images that the
-     * check needs. The token is bound to the nonce of the token of the chapter (action `read`), as in the reader of the site.
-     * @param {string} nonce
-     * @returns {Promise<string>} the token of the check
-     */
-    async _solveTurnstile(nonce) {
-        const siteKey = await this._loadSiteKey();
-        const script = `
-            new Promise((resolve, reject) => {
-                document.open();
-                document.write(${JSON.stringify(CHECK_PAGE(new URL(this.url).host))});
-                document.close();
-                const render = () => {
-                    try {
-                        window.turnstile.render(document.getElementById('check'), {
-                            sitekey: ${JSON.stringify(siteKey)},
-                            action: 'read',
-                            cData: ${JSON.stringify(nonce)},
-                            appearance: 'always',
-                            callback: (token) => resolve(token),
-                            'error-callback': (code) => reject(new Error('The check of the site failed (code: ' + code + ')')),
-                            'expired-callback': () => reject(new Error('The check of the site expired')),
-                            'timeout-callback': () => reject(new Error('The check of the site timed out')),
-                        });
-                    } catch (error) {
-                        reject(error);
-                    }
-                };
-                if (window.turnstile) {
-                    render();
-                    return;
-                }
-                window.onRakKomikTurnstile = render;
-                const loader = document.createElement('script');
-                loader.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onRakKomikTurnstile';
-                loader.onerror = () => reject(new Error('The script of the check of the site could not be loaded'));
-                document.head.appendChild(loader);
-            })
-        `;
-        const request = new Request(this.url + '/manifest.json', this.requestOptions);
-        const token = await Engine.Request.fetchBrowser(
-            request,
-            undefined,
-            script,
-            { webSecurity: true, images: true, show: true },
-            90000,
-        ).catch((error) => {
-            if (/was closed before/.test(String(error))) {
-                throw new Error(
-                    'The window of the check of the site was closed before the check was done!',
-                );
-            }
-            throw error;
-        });
-        if (typeof token !== 'string' || !token) {
-            throw new Error('The check of the site gave no token!');
-        }
-        return token;
-    }
-
-    async _hasClearance(slug) {
-        const clearance = this._clearances.get(slug);
-        const key = await this._ensureProofKey();
-        return (
-            !!clearance &&
-            clearance.thumbprint === key.thumbprint &&
-            clearance.expiresAt > Date.now()
-        );
-    }
-
-    async _markCleared(slug, ttl) {
-        const key = await this._ensureProofKey();
-        const seconds = Math.max(0, (ttl ?? DEFAULT_CLEARANCE_TTL) - CLEARANCE_MARGIN);
-        this._clearances.set(slug, {
-            thumbprint: key.thumbprint,
-            expiresAt: Date.now() + seconds * 1000,
-        });
-    }
-
-    async _fetchChapter(seeds, slug, number, language, withTurnstile) {
-        const nonce = newNonce();
-        const turnstileToken = withTurnstile ? await this._solveTurnstile(nonce) : null;
-        // made after the check: a token made long before the request gets fake images
-        const token = mintToken(seeds, slug, number, nonce);
-        const query = language === 'en' ? '' : `?language=${encodeURIComponent(language)}`;
-        const headers = {};
-        if (turnstileToken) {
-            headers['Catch-Me-If-You-Can-Monkey'] = turnstileToken;
-            headers['Which-Monkey'] = 'turnstile';
-        }
-        const url = `${this.apiUrl}/api/manga/r/${token}${query}`;
-        const response = await this._api(url, { headers, proof: true });
-        if (!response.ok) {
-            const refusal = await response
-                .clone()
-                .json()
-                .catch(() => undefined);
-            if (response.status === 403 && refusal && refusal.is_points_locked) {
-                throw new Error(
-                    'This chapter is unlocked with ad points: log in on the website and unlock it there.',
-                );
-            }
-            throw new Error(
-                `Failed to receive content from "${url}" (status: ${response.status}) - ${response.statusText}`,
-            );
-        }
-        const answer = await response.json();
-        const sessionData = answer.data && answer.data.session_data;
-        if (!sessionData) {
-            throw new Error('session_data is empty');
-        }
-        const key = await this._ensureProofKey();
-        return JSON.parse(await unpackSession(sessionData, seeds, nonce, key.thumbprint));
-    }
-
-    /**
-     * The pages of a list without the pages between them, each with its veil (the address of its patches, if any).
-     */
-    _realPages(result) {
-        const veils = result.veil || [];
-        return ((result.data && result.data.images) || [])
-            .map((url, index) => ({ url, veil: veils[index] || undefined }))
-            .filter(({ url }) => !url.includes(INTERSTITIAL_PATH));
-    }
-
-    /**
-     * A fake list: the server wants the check again, names no manga, has none of the pages between the pages, or has only
-     * made-up images (`every` is true for no images at all, which is as good as only fake ones).
-     */
-    _needsRevalidation(result) {
-        const images = (result.data && result.data.images) || [];
-        const pages = this._realPages(result);
-        return (
-            result.cache_status === 'revalidate' ||
-            result.slug === 'unknown' ||
-            pages.length === images.length ||
-            pages.every(({ url }) => url.includes(DECOY_PATH))
-        );
-    }
-
-    /**
-     * One chapter after the other, so that the check of a manga is made once for the chapters that are asked together.
+     * One chapter after the other: one window of the site at a time.
      */
     _inTurn(work) {
         const result = this._turn.then(work);
@@ -1086,53 +415,97 @@ export default class LunarAnimes extends Connector {
         return result;
     }
 
+    /**
+     * The page of a chapter in a window, without the list of blocked addresses of the application: the page takes blocked
+     * advertisements for a blocking extension and closes the window.
+     */
+    async _reader(request, script, timeout, shown) {
+        try {
+            return await Engine.Request.fetchUI(
+                request,
+                script,
+                timeout + LOAD_MARGIN,
+                shown,
+                shown ? { blacklist: false, show: true } : { blacklist: false },
+            );
+        } catch (error) {
+            if (/was closed before/.test(String(error))) {
+                throw new Error(
+                    'The window of Lunar was closed before the chapter was read. When the website closes it by itself, open the chapter once on the website (button "Open the website" of Lunar Animes) and try again.',
+                );
+            }
+            throw error;
+        }
+    }
+
+    /**
+     * What the reader of the page of a chapter shows: first in a hidden window, and when a check of the site stays, again
+     * in a window that is shown (the check does not finish in a hidden one, and the visitor may have to do it).
+     */
+    async _readChapter(chapterUrl, slug, number, language) {
+        const request = new Request(chapterUrl, this.requestOptions);
+        const state = await this._reader(
+            request,
+            readerScript(slug, number, language, { timeout: READ_TIMEOUT, grace: CHECK_GRACE }),
+            READ_TIMEOUT,
+            false,
+        );
+        if (!state || !state.check) {
+            return state || {};
+        }
+        return (
+            (await this._reader(
+                request,
+                readerScript(slug, number, language, { timeout: CHECK_TIMEOUT, grace: 0 }),
+                CHECK_TIMEOUT,
+                true,
+            )) || {}
+        );
+    }
+
     async _getPages(chapter) {
         const { slug, chapter: number, lang: language, locked } = JSON.parse(chapter.id);
         if (locked) {
             throw new Error('Chapter is password-protected and cannot be downloaded.');
         }
+        const chapterUrl = `${this.url}/manga/${slug}/${number}?lang=${encodeURIComponent(language)}`;
+        const state = await this._inTurn(() =>
+            this._readChapter(chapterUrl, slug, number, language),
+        );
 
-        const chapterUrl = `${this.url}/manga/${slug}/${number}?lang=${language}`;
-        const response = await fetch(new Request(chapterUrl, this.requestOptions));
-        if (!response.ok) {
+        if (state.price != null) {
+            const balance = state.balance != null ? `, balance ${state.balance}` : '';
             throw new Error(
-                `Failed to fetch chapter page: ${response.status} ${response.statusText}`,
+                `This chapter is unlocked with the ad points of Lunar (price ${state.price}${balance}): unlock it on the website (button "Open the website" of Lunar Animes), then download it again.`,
             );
         }
-        const seeds = await this._seeds(await response.text(), chapterUrl);
-
-        const result = await this._inTurn(async () => {
-            await this._unlockChapter(slug);
-            let answer = await this._fetchChapter(
-                seeds,
-                slug,
-                number,
-                language,
-                !(await this._hasClearance(slug)),
+        if (state.reason) {
+            throw new Error(
+                /account/i.test(state.reason) ? LOGIN_MESSAGE : state.message || state.reason,
             );
-            if (this._needsRevalidation(answer)) {
-                this._clearances.delete(slug);
-                this._proofKey = undefined;
-                answer = await this._fetchChapter(seeds, slug, number, language, true);
-            }
-            if (this._needsRevalidation(answer)) {
-                throw new Error('Could not load images. The check of the site was not accepted.');
-            }
-            await this._markCleared(slug, answer.cache_ttl);
-            await this._countView(slug, number, language);
-            return answer;
-        });
+        }
+        if (!state.pages) {
+            throw new Error(
+                state.check
+                    ? 'The check of Lunar was not done in time: do it in the window of Lunar that opens, then download the chapter again.'
+                    : 'The chapter did not load on Lunar: open it on the website to see why.',
+            );
+        }
 
         const cdnHost = new URL(this.cdnUrl).host;
-        return this._realPages(result).map(({ url, veil }) => {
-            // the CDN wants the site as referrer, any other host the page of the chapter
-            const referer = new URL(url).host === cdnHost ? this.url + '/' : chapterUrl;
-            const payload = { url, referer };
-            if (veil) {
-                payload.veil = new URL(veil, this.apiUrl).href;
-            }
-            return this.createConnectorURI(payload);
-        });
+        return state.pages
+            .map(({ url, veil }) => ({ url: new URL(url, this.url).href, veil }))
+            .filter(({ url }) => !url.includes(INTERSTITIAL_PATH))
+            .map(({ url, veil }) => {
+                // the CDN wants the site as referrer, any other host the page of the chapter
+                const referer = new URL(url).host === cdnHost ? this.url + '/' : chapterUrl;
+                const payload = { url, referer };
+                if (veil) {
+                    // keiyoushi: relative to the image
+                    payload.veil = new URL(veil, url).href;
+                }
+                return this.createConnectorURI(payload);
+            });
     }
 
     /**
@@ -1148,16 +521,19 @@ export default class LunarAnimes extends Connector {
     }
 
     async _handleConnectorURI(payload) {
-        const cdn = new URL(payload.url).host === new URL(this.cdnUrl).host;
         let veil = null;
         if (payload.veil) {
-            await this._throttle('api');
+            const limit = this._limitOf(payload.veil);
+            if (limit) {
+                await this._throttle(limit);
+            }
             const response = await this._fromVault(
                 new Request(payload.veil, this.requestOptions),
                 VEIL_RETRIES,
             );
             veil = response.ok ? parseVeil(await response.text()) : null;
         }
+        const cdn = this._limitOf(payload.url) === 'cdn';
         if (cdn) {
             await this._throttle('cdn');
         }

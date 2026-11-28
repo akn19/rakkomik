@@ -217,6 +217,22 @@ describe('fetchUI', () => {
         });
     });
 
+    it('should block the addresses of the list, unless the job turns the list off', async () => {
+        const { request, bridge } = setup();
+        const page = new Request('https://site.test/page');
+        await request.fetchUI(page, 'script', 1000, false, { blacklist: true });
+        expect(job(bridge).blacklist).toEqual(BLACKLIST);
+        await request.fetchUI(page, 'script', 1000, true, { blacklist: false, show: true });
+        expect(job(bridge, 1).blacklist).toEqual([]);
+        // the window is not given what is no preference of a window
+        expect(job(bridge, 1).preferences).toEqual({
+            nodeIntegration: false,
+            webSecurity: true,
+            images: true,
+            show: true,
+        });
+    });
+
     it('should never give the page access to node', async () => {
         const { request, bridge } = setup();
         await request.fetchUI(new Request('https://site.test/page'), '', 1000, true);
