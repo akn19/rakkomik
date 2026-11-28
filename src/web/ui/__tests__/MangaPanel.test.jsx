@@ -1624,6 +1624,45 @@ describe('the list for the keyboard and the screen reader', () => {
         expect(screen.getByText('Akira').querySelector('svg')).toBeNull();
     });
 
+    it('should tell a screen reader which mangas are on the device, and show a folder in front of their titles', async () => {
+        // the engine says so in the status of a manga that has a folder in the manga directory
+        site.mangas[0].status = 'completed';
+        site.mangas[1].status = 'completed';
+        site.mangas[2].status = 'available';
+        engine.BookmarkManager.addBookmark(site.mangas[1]);
+        await mountLoaded();
+        expect(screen.getByRole('option', { name: 'Akira, downloaded' })).toBeTruthy();
+        expect(
+            screen.getByRole('option', { name: 'Berserk, bookmarked, downloaded' }),
+        ).toBeTruthy();
+        expect(
+            screen.getByRole('option', { name: 'Vagabond' }).getAttribute('aria-label'),
+        ).toBeNull();
+        expect(screen.getByText('Akira').getAttribute('title')).toBe(
+            `Akira\n${site.label}\nDownloaded`,
+        );
+        expect(screen.getByText('Akira').querySelector('svg.lucide-folder-open')).not.toBeNull();
+        // both marks, the star first
+        expect(
+            [...screen.getByText('Berserk').querySelectorAll('svg')].map((icon) =>
+                icon.classList.contains('lucide-star') ? 'star' : 'folder',
+            ),
+        ).toEqual(['star', 'folder']);
+        expect(screen.getByText('Vagabond').querySelector('svg')).toBeNull();
+    });
+
+    it('should show that a manga is on the device as soon as the engine says so', async () => {
+        await mountLoaded();
+        expect(screen.getByRole('option', { name: 'Berserk' })).toBeTruthy();
+        site.mangas[1].status = 'completed';
+        act(() => {
+            document.dispatchEvent(
+                new CustomEvent('onMangaStatusChanged', { detail: site.mangas[1] }),
+            );
+        });
+        expect(screen.getByRole('option', { name: 'Berserk, downloaded' })).toBeTruthy();
+    });
+
     it('should name the buttons and the fields of the panel', async () => {
         await mountLoaded();
         expect(screen.getByRole('button', { name: 'Paste manga links from the clipboard' })).toBe(

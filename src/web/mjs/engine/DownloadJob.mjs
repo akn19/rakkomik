@@ -56,6 +56,15 @@ export default class DownloadJob extends EventTarget {
         if (status !== this.status) {
             this.status = status;
             this.chapter.setStatus(status);
+            // the manga has a folder on the device now: the list knows it without reading the directory again
+            const { manga } = this.chapter;
+            if (
+                status === statusDefinitions.completed &&
+                manga.connector &&
+                manga.connector.existingMangas
+            ) {
+                manga.connector.existingMangas[Engine.Storage.sanatizePath(manga.title)] = true;
+            }
             this.chapter.manga.updateStatus();
             this.dispatchEvent(new CustomEvent(events.updated, { detail: this }));
         }

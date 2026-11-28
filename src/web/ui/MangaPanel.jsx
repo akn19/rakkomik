@@ -6,6 +6,7 @@ import {
     isMangaBookmarked,
     getBookmarks,
     subscribeBookmarks,
+    subscribeMangaStatus,
     getUpdateProgress,
     announceConnector,
     announceManga,
@@ -102,6 +103,11 @@ export default function MangaPanel({ readerEnabled }) {
             new Set(bookmarks.map((bookmark) => `${bookmark.key.connector}/${bookmark.key.manga}`)),
         [bookmarks],
     );
+
+    // Whether a manga is on the device changes in place (a chapter of it was downloaded), which React cannot see: redraw the
+    // rows on the event of the engine.
+    const [, redraw] = React.useReducer((count) => count + 1, 0);
+    React.useEffect(() => subscribeMangaStatus(redraw), []);
 
     const mangaQuery = useQuery({
         queryKey: ['mangas', effectiveId],
@@ -427,6 +433,8 @@ export default function MangaPanel({ readerEnabled }) {
                             selectedManga.connector.id === manga.connector.id;
                         const key = `${manga.connector.id}/${manga.id}`;
                         const isBookmarked = bookmarkedKeys.has(key);
+                        // the engine says so when the manga has a folder in the manga directory
+                        const isDownloaded = manga.status === 'completed';
                         return (
                             // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- the list box has the focus and the keys (aria-activedescendant)
                             <div
@@ -436,9 +444,19 @@ export default function MangaPanel({ readerEnabled }) {
                                 aria-selected={!!selected}
                                 aria-setsize={mangas.length}
                                 aria-posinset={virtual.index + 1}
-                                // the star says "bookmarked" to the eye, the name to a screen reader
-                                aria-label={isBookmarked ? `${manga.title}, bookmarked` : undefined}
-                                title={`${manga.title}\n${manga.connector.label}`}
+                                // the star and the folder say "bookmarked" and "downloaded" to the eye, the name to a screen reader
+                                aria-label={
+                                    isBookmarked || isDownloaded
+                                        ? [
+                                              manga.title,
+                                              isBookmarked && 'bookmarked',
+                                              isDownloaded && 'downloaded',
+                                          ]
+                                              .filter(Boolean)
+                                              .join(', ')
+                                        : undefined
+                                }
+                                title={`${manga.title}\n${manga.connector.label}${isDownloaded ? '\nDownloaded' : ''}`}
                                 onClick={() => {
                                     setActive(virtual.index);
                                     selectManga(manga);
@@ -467,6 +485,13 @@ export default function MangaPanel({ readerEnabled }) {
                                         size={11}
                                         filled
                                         className="mr-[0.25em] inline shrink-0 align-[-1px]"
+                                    />
+                                )}
+                                {isDownloaded && (
+                                    <Icon
+                                        name="folder"
+                                        size={11}
+                                        className="mr-[0.25em] inline shrink-0 align-[-1px] text-(--chapter-button-completed-color)"
                                     />
                                 )}
                                 {manga.title}

@@ -178,6 +178,30 @@ describe('setStatus', () => {
         expect(events[0].detail).toBe(job);
     });
 
+    it('should note the folder of the manga as on the device once a chapter of it is downloaded', () => {
+        globalThis.Engine.Storage.sanatizePath = vi.fn((title) => title.replace(/[^\w ]/g, '_'));
+        const existingMangas = [];
+        const chapter = createChapter({ connector: { existingMangas } });
+        chapter.manga.title = 'One Piece: Red';
+        const job = new DownloadJob(chapter);
+        job.setStatus('downloading');
+        expect(Object.keys(existingMangas)).toEqual([]);
+        job.setStatus('completed');
+        expect(existingMangas['One Piece_ Red']).toBe(true);
+        // the manga looks at the folders after they were noted
+        expect(chapter.manga.updateStatus).toHaveBeenCalledTimes(2);
+    });
+
+    it('should not note a folder for a job that failed, or for a connector that knows no folders', () => {
+        globalThis.Engine.Storage.sanatizePath = vi.fn((title) => title);
+        const existingMangas = [];
+        const job = new DownloadJob(createChapter({ connector: { existingMangas } }));
+        job.setStatus('failed');
+        expect(Object.keys(existingMangas)).toEqual([]);
+        expect(() => new DownloadJob(createChapter()).setStatus('completed')).not.toThrow();
+        expect(globalThis.Engine.Storage.sanatizePath).not.toHaveBeenCalled();
+    });
+
     it('should do nothing for the status that it has', () => {
         const chapter = createChapter();
         const job = new DownloadJob(chapter);

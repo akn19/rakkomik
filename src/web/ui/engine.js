@@ -311,6 +311,16 @@ export function subscribeChapterStatus(listener) {
 }
 
 /**
+ * Calls the listener when the status of a manga changes: whether it is on the device (a folder in the manga directory) or
+ * not. The manga objects change in place, so a list that shows their status has to redraw itself on this.
+ */
+export function subscribeMangaStatus(listener) {
+    // the engine announces it on the document, under the name Enums.EventListener.onMangaStatusChanged
+    document.addEventListener('onMangaStatusChanged', listener);
+    return () => document.removeEventListener('onMangaStatusChanged', listener);
+}
+
+/**
  * Tell the engine what the user selected, which the Discord presence shows: it listens for these events on the document,
  * where the pages of the classic interface announced them (the chapter is announced by the engine itself, when its pages
  * are asked for). The names are Enums.EventListener.onSelectConnector and .onSelectManga.
