@@ -940,7 +940,9 @@ function createPagedServer(delay) {
 
 test.describe('manga list update', () => {
     test('should show the progress of the update while it runs', async ({ page }) => {
-        const server = await createPagedServer(700);
+        // a count lasts as long as a page takes: three samples of the status line (500 ms), or one where the timers of a
+        // slow runner are throttled to a second, so that the line never skips "1 request"
+        const server = await createPagedServer(1500);
         const connectorID = 'mangadex';
         try {
             await reload(page);
