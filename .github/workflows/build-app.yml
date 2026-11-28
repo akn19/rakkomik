@@ -30,6 +30,8 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # the slowest system takes a quarter of an hour: a packager or a test that hangs must not hold the runner for hours
+    timeout-minutes: 45
     steps:
       - name: Checkout ${{ github.repository }} @ ${{ inputs.ref || github.ref }}
         uses: actions/checkout@v7
@@ -87,6 +89,7 @@ jobs:
     name: archlinux
     runs-on: ubuntu-latest
     container: archlinux:base-devel
+    timeout-minutes: 20
     steps:
       # git comes first: the checkout then makes a repository, which scripts/build-arch.sh clones
       - name: Install the build tools

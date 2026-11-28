@@ -2,15 +2,18 @@
 #
 # A release is a tag `vX.Y.Z` (no suffix: it becomes the AUR `pkgver`), and the number of the tag is the version of the
 # application: the builds write it into package.json and src/app/package.json (scripts/set-version.js), so nothing is
-# edited by hand. This is the only workflow that builds installers. Pushing the tag
-#   1. writes the release notes with git-cliff (cliff.toml) from the conventional commit messages,
-#   2. creates (or updates) the GitHub release with them,
-#   3. builds the installers of Windows, Linux and macOS (build-app.yml) and attaches them to the release,
+# edited by hand. This is the only workflow that builds installers, and a release is only made when everything passed.
+# Pushing the tag
+#   1. waits for the runs of the other workflows (CI, Security) of the tagged commit and stops unless all of them
+#      passed: the code is not checked twice, the runs of the push of the commit are the checks of the release,
+#   2. builds the installers of Windows, Linux and macOS and the Arch package (build-app.yml), and tries each of them
+#      with the end-to-end tests,
+#   3. only when all of them passed: writes the release notes with git-cliff (cliff.toml) from the conventional commit
+#      messages and creates (or updates) the GitHub release with them and the installers,
 #   4. publishes packaging/aur-bin to the AUR as the package `rakkomik-bin`, the Arch package of the release prebuilt,
-#      once the installers are attached and when that is switched on (see below),
+#      when that is switched on (see below),
 #   5. commits the version of the tag to the default branch, so that the two files there say which release was last
-#      (only after the release is complete, and only when the tag is newer than the version they have).
-# The code is not checked again here: ci.yml checked the commit when it was pushed, so tag a commit whose run is green.
+#      (only when the tag is newer than the version they have).
 # Run the workflow by hand with the tag as input to publish an existing tag again.
 #
 # Publishing to the AUR runs when the repository variable PUBLISH_AUR is `true`
@@ -41,11 +44,18 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  release:
-    name: GitHub release
+  checks:
+    name: Checks of the commit
     runs-on: ubuntu-latest
+    # the runs of CI and Security take a few minutes, the wait ends long before
+    timeout-minutes: 60
     permissions:
-      contents: write
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WORKFLOW: ${{ github.workflow }}
     steps:
       - name: Check the tag
         run: |
@@ -53,6 +63,53 @@ jobs:
             echo "::error::The tag \"$TAG\" is not of the form vX.Y.Z!"
             exit 1
           fi
+      # The push of the commit started CI and Security, at the same time as this run when the tag was pushed with it:
+      # their latest runs of the commit must pass. A commit that CI did not check (one that only changed docs, or that
+      # was never pushed to a branch) is no release.
+      - name: Wait for CI and Security of the commit
+        run: |
+          sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          echo "$TAG is the commit $sha"
+          latest='[.[] | select(.event == "push" and .workflowName != env.WORKFLOW)] | group_by(.workflowName) | map(max_by(.createdAt))'
+          for attempt in $(seq 1 12); do
+            runs=$(gh run list --commit "$sha" --limit 100 --json databaseId,workflowName,event,createdAt --jq "$latest")
+            if jq -e 'any(.[]; .workflowName == "CI")' <<< "$runs" > /dev/null; then
+              break
+            fi
+            if [ "$attempt" = 12 ]; then
+              echo "::error::CI did not run for $sha: tag a commit that CI checked (pushed to main, not only docs)."
+              exit 1
+            fi
+            sleep 15
+          done
+          failed=0
+          for id in $(jq -r '.[].databaseId' <<< "$runs"); do
+            gh run watch "$id" --interval 20 > /dev/null || true
+            IFS=$'\t' read -r name conclusion url < <(gh run view "$id" --json workflowName,conclusion,url --jq '[.workflowName, .conclusion, .url] | @tsv')
+            echo "$name: $conclusion ($url)"
+            if [ "$conclusion" != success ]; then
+              echo "::error::$name did not pass for $sha: $url"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+  installers:
+    name: Installers
+    needs: checks
+    uses: ./.github/workflows/build-app.yml
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+  release:
+    name: GitHub release
+    # every installer was built and passed its tests
+    needs: installers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
       - name: Checkout ${{ github.repository }} @ ${{ env.TAG }}
         uses: actions/checkout@v7
         with:
@@ -65,48 +122,31 @@ jobs:
           args: --verbose --latest --strip header
         env:
           OUTPUT: RELEASE_NOTES.md
-      - name: Create or update the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file RELEASE_NOTES.md --latest
-          else
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file RELEASE_NOTES.md --latest
-          fi
-
-  installers:
-    name: Installers
-    needs: release
-    uses: ./.github/workflows/build-app.yml
-    with:
-      ref: refs/tags/${{ inputs.tag || github.ref_name }}
-
-  attach:
-    name: Attach the installers
-    needs: installers
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
       - name: Download the installers
         uses: actions/download-artifact@v8
         with:
           pattern: installers-*
           merge-multiple: true
           path: installers
-      - name: Upload them to the GitHub release
+      # with files, gh makes the release as a draft and publishes it once they are uploaded
+      - name: Create or update the GitHub release with the installers
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "$TAG" installers/* --clobber
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" installers/* --clobber
+            gh release edit "$TAG" --notes-file RELEASE_NOTES.md --draft=false --latest
+          else
+            gh release create "$TAG" installers/* --verify-tag --title "$TAG" --notes-file RELEASE_NOTES.md --latest
+          fi
 
   version:
     name: Version in the repository
-    # a release that was built whole: the files of the default branch then say which version it was
-    needs: attach
+    # a release that was made: the files of the default branch then say which version it was
+    needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     env:
@@ -141,11 +181,12 @@ jobs:
 
   aur:
     name: AUR package
-    # runs when the repository variable PUBLISH_AUR is `true` (see the top of this file), and after the installers are
-    # attached: the package downloads the Arch package of the release
+    # runs when the repository variable PUBLISH_AUR is `true` (see the top of this file), and after the release is made:
+    # the package downloads the Arch package of the release
     if: ${{ vars.PUBLISH_AUR == 'true' }}
-    needs: attach
+    needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       # The PKGBUILD of the workflow's commit and not of the tag: it only downloads the release, so a release from before
       # packaging/aur-bin is published by running the workflow by hand from the default branch.
