@@ -349,10 +349,11 @@ class ElectronPackagerLinux extends ElectronPackager {
         await fs.promises.rm(rpm, { recursive: true, force: true });
         // the target names the architecture of the package: without it the RPM of ARM64 is built for the host. The
         // payload is compressed with xz instead of the gzip that rpmbuild falls back to (a quarter smaller); every rpm
-        // since 4.7 (2009) reads it. The files are in the top directory: the %install of the specification takes them
+        // since 4.7 (2009) reads it. `T` lets xz use every processor (rpm 4.14 and newer), one alone took minutes for
+        // each package. The files are in the top directory: the %install of the specification takes them
         // from there into the buildroot of rpmbuild (rpm 6 no longer lets a define put the buildroot elsewhere)
         await this._executeCommand(
-            `rpmbuild -bb --noclean --target ${this._architecture.rpm} --define "_topdir $(pwd)/${this._dirBuildRoot}" --define "_binary_payload w9.xzdio" "${specs}"`,
+            `rpmbuild -bb --noclean --target ${this._architecture.rpm} --define "_topdir $(pwd)/${this._dirBuildRoot}" --define "_binary_payload w9T.xzdio" "${specs}"`,
         );
         await this._executeCommand(`mv -f ${this._dirBuildRoot}/RPMS/*/*.rpm ${rpm}`);
         await fs.promises.rm(specs, { recursive: true, force: true });

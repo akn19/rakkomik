@@ -142,7 +142,7 @@ describe('the RPM', () => {
             const build = commands.find((command) => command.startsWith('rpmbuild'));
             expect(build).toContain(` --target ${target} `);
             expect(build).toMatch(
-                /^rpmbuild -bb --noclean --target \S+ --define "_topdir .+[\\/]package" --define "_binary_payload w9\.xzdio" ".+specfile\.spec"$/,
+                /^rpmbuild -bb --noclean --target \S+ --define "_topdir .+[\\/]package" --define "_binary_payload w9T\.xzdio" ".+specfile\.spec"$/,
             );
             // the package is moved from the directory of its architecture, whichever that is
             expect(commands.find((command) => command.startsWith('mv'))).toContain('/RPMS/*/*.rpm');
@@ -1212,7 +1212,7 @@ describe.skipIf(process.platform === 'win32')('the files of the Linux packages',
                     'rpm --version',
                     `find "${folder}" -type f -iname "*.so" -exec chmod -x {} \\;`,
                     `cd "${root}" && find usr -type f -exec echo /{} \\;`,
-                    `rpmbuild -bb --noclean --target ${target} --define "_topdir $(pwd)/${root}" --define "_binary_payload w9.xzdio" "${path.join('build', 'specfile.spec')}"`,
+                    `rpmbuild -bb --noclean --target ${target} --define "_topdir $(pwd)/${root}" --define "_binary_payload w9T.xzdio" "${path.join('build', 'specfile.spec')}"`,
                     `mv -f ${root}/RPMS/*/*.rpm ${root}.rpm`,
                 ]);
                 expect(specificationWhileBuilding).toContain(`Name: ${name}`);
