@@ -50,6 +50,12 @@ function createSite(routes = {}) {
     return requests;
 }
 
+let storedList;
+
+afterEach(() => {
+    storedList = undefined;
+});
+
 function createConnector() {
     const listeners = {};
     globalThis.Engine = {
@@ -58,7 +64,13 @@ function createConnector() {
             save: vi.fn(),
         },
         Request: { fetchUI: vi.fn() },
-        Storage: { sanatizePath: (title) => title },
+        Storage: {
+            sanatizePath: (title) => title,
+            // the list of the last update (`storedList`); none before the first one
+            loadMangaList: vi.fn(async () =>
+                storedList ? storedList : Promise.reject(new Error('no list')),
+            ),
+        },
     };
     // a new manga tells the page about its status
     vi.stubGlobal('document', { dispatchEvent: vi.fn() });
@@ -91,36 +103,160 @@ describe('Voratoon', () => {
         expect(Voratoon.findInFlight(flight({ a: 1 }), ['z'])).toBeUndefined();
     });
 
-    it('should take every page of the list in A-Z order, with the date of the last update, three requests a second', async () => {
-        const requests = createSite({
-            '/browse?page=1&sort=az': {
+    // a series of the list with its latest chapter
+    const listed = (id, slug, title, chapterDate, extra = {}) => ({
+        ...seriesOf(id, slug, title, '2026-12-06T10:30:34.162Z'),
+        chapters: chapterDate ? [{ id: id * 10, chapterIndex: 5, createdAt: chapterDate }] : [],
+        ...extra,
+        data: { slug, title, ...extra.data },
+    });
+
+    it('should take every page of the list in A-Z order, with the date of the latest chapter, three pages at a time', async () => {
+        const pages = 5;
+        const routes = {};
+        for (let page = 1; page <= pages; page++) {
+            routes[`/browse?page=${page}&sort=az`] = {
                 series: [
-                    seriesOf(1, 'a-comic', ' A Comic ', '2026-12-05T17:13:06.835+00:00'),
-                    seriesOf(2, null, 'B Comic', null),
+                    listed(
+                        page,
+                        `comic-${page}`,
+                        ` Comic ${page} `,
+                        `2026-11-0${page}T00:00:00.000Z`,
+                    ),
                 ],
-                seriesMeta: { total: 3, page: 1, lastPage: 2 },
+                seriesMeta: { total: pages, page, lastPage: pages },
+            };
+        }
+        routes['/browse?page=1&sort=az'].series.push(listed(9, null, 'No Chapter', null));
+        const requests = createSite(routes);
+        const { connector } = createConnector();
+
+        const mangas = await connector._getMangas();
+
+        expect(mangas).toEqual([
+            { id: 'comic-1', title: 'Comic 1', updated: Date.UTC(2026, 10, 1) },
+            // without a chapter: the date of the series
+            { id: '9', title: 'No Chapter', updated: Date.UTC(2026, 11, 6, 10, 30, 34, 162) },
+            ...[2, 3, 4, 5].map((page) => ({
+                id: `comic-${page}`,
+                title: `Comic ${page}`,
+                updated: Date.UTC(2026, 10, page),
+            })),
+        ]);
+        expect(requests).toHaveLength(5);
+        // as the navigation of the website asks for a page
+        const { headers } = requests[0];
+        expect(headers.get('rsc')).toBe('1');
+        expect(headers.get('x-sec-fetch-site')).toBe('same-origin');
+        expect(headers.get('x-referer')).toBe('https://voratoon.co/');
+    });
+
+    it('should start three requests a second', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.UTC(2026, 11, 6, 12));
+        const { connector } = createConnector();
+        const waits = [];
+        connector.wait = vi.fn(async (time) => waits.push(Math.round(time)));
+        await Promise.all([1, 2, 3, 4].map(() => connector._pace()));
+        expect(waits).toEqual([333, 667, 1000]);
+        vi.useRealTimers();
+    });
+
+    it('should ask a page once more when it fails', async () => {
+        let fails = 1;
+        createSite({
+            '/browse?page=1&sort=az': () => {
+                if (fails-- > 0) {
+                    return new Response('busy', { status: 502, statusText: 'Bad Gateway' });
+                }
+                return new Response(
+                    flight({
+                        series: [listed(1, 'a', 'A', null)],
+                        seriesMeta: { page: 1, lastPage: 1 },
+                    }),
+                );
             },
-            '/browse?page=2&sort=az': {
-                series: [seriesOf(3, 'c-comic', 'C Comic', '2026-11-01T00:00:00.000Z')],
-                seriesMeta: { total: 3, page: 2, lastPage: 2 },
+        });
+        const { connector } = createConnector();
+        expect((await connector._getMangas()).map((manga) => manga.id)).toEqual(['a']);
+        expect(connector.wait).toHaveBeenCalledWith(1000);
+    });
+
+    it('should update a stored list from the newest pages, up to the series that were updated before it', async () => {
+        storedList = [
+            { id: 'old', title: 'Old', updated: Date.UTC(2026, 10, 1) },
+            { id: 'moved', title: 'Moved', updated: Date.UTC(2026, 11, 1) },
+            { id: 'newest-before', title: 'Newest Before', updated: Date.UTC(2026, 11, 5) },
+        ];
+        const requests = createSite({
+            '/browse?page=1&sort=new': {
+                series: [
+                    // pinned first, whatever its date
+                    listed(1, 'pinned', 'Pinned', '2026-10-01T00:00:00.000Z', {
+                        data: { isPinned: true },
+                    }),
+                    listed(2, 'brand-new', 'Brand New', '2026-12-06T09:00:00.000Z'),
+                    listed(3, 'moved', 'Moved', '2026-12-06T08:00:00.000Z'),
+                ],
+                seriesMeta: { page: 1, lastPage: 300 },
+            },
+            '/browse?page=2&sort=new': {
+                series: [
+                    listed(4, 'late', 'Late', '2026-12-05T00:30:00.000Z'),
+                    listed(5, 'older', 'Older', '2026-12-04T00:00:00.000Z'),
+                ],
+                seriesMeta: { page: 2, lastPage: 300 },
             },
         });
         const { connector } = createConnector();
 
         const mangas = await connector._getMangas();
 
-        expect(mangas).toEqual([
-            { id: 'a-comic', title: 'A Comic', updated: Date.UTC(2026, 11, 5, 17, 13, 6, 835) },
-            { id: '2', title: 'B Comic', updated: undefined },
-            { id: 'c-comic', title: 'C Comic', updated: Date.UTC(2026, 10, 1) },
+        expect(requests.map(({ url }) => new URL(url).search)).toEqual([
+            '?page=1&sort=new',
+            '?page=2&sort=new',
         ]);
-        expect(connector.wait).toHaveBeenCalledTimes(1);
-        expect(connector.wait).toHaveBeenCalledWith(350);
-        // as the navigation of the website asks for a page
-        const { headers } = requests[0];
-        expect(headers.get('rsc')).toBe('1');
-        expect(headers.get('x-sec-fetch-site')).toBe('same-origin');
-        expect(headers.get('x-referer')).toBe('https://voratoon.co/');
+        expect(mangas).toEqual([
+            { id: 'old', title: 'Old', updated: Date.UTC(2026, 10, 1) },
+            { id: 'moved', title: 'Moved', updated: Date.UTC(2026, 11, 6, 8) },
+            { id: 'newest-before', title: 'Newest Before', updated: Date.UTC(2026, 11, 5) },
+            { id: 'pinned', title: 'Pinned', updated: Date.UTC(2026, 9, 1) },
+            { id: 'brand-new', title: 'Brand New', updated: Date.UTC(2026, 11, 6, 9) },
+            // an hour before the newest date of the stored list is read as well
+            { id: 'late', title: 'Late', updated: Date.UTC(2026, 11, 5, 0, 30) },
+            { id: 'older', title: 'Older', updated: Date.UTC(2026, 11, 4) },
+        ]);
+    });
+
+    it('should take the whole list when the stored list has no dates, or too much changed since', async () => {
+        const routes = {
+            '/browse?page=1&sort=az': {
+                series: [listed(1, 'a', 'A', null)],
+                seriesMeta: { page: 1, lastPage: 1 },
+            },
+        };
+        for (let page = 1; page <= 25; page++) {
+            routes[`/browse?page=${page}&sort=new`] = {
+                series: [listed(page, `n${page}`, `N${page}`, '2026-12-06T00:00:00.000Z')],
+                seriesMeta: { page, lastPage: 300 },
+            };
+        }
+        const requests = createSite(routes);
+
+        storedList = [{ id: 'x', title: 'X' }];
+        expect((await createConnector().connector._getMangas()).map((manga) => manga.id)).toEqual([
+            'a',
+        ]);
+        expect(requests.map(({ url }) => new URL(url).search)).toEqual(['?page=1&sort=az']);
+
+        requests.length = 0;
+        storedList = [{ id: 'x', title: 'X', updated: Date.UTC(2026, 0, 1) }];
+        expect((await createConnector().connector._getMangas()).map((manga) => manga.id)).toEqual([
+            'a',
+        ]);
+        // twenty of the newest pages, then the whole list
+        expect(requests).toHaveLength(21);
+        expect(new URL(requests[20].url).search).toBe('?page=1&sort=az');
     });
 
     it('should name the chapters after their number and title', async () => {

@@ -86,6 +86,22 @@ export function findInFlight(text, keys) {
     return undefined;
 }
 
+// the newest pages that an update of the list reads before it takes the whole list, and the time before the newest date
+// of the stored list that it reads back to (a chapter can come into the list a little later than its date)
+const RECENT_PAGES = 20;
+const RECENT_MARGIN = 60 * 60 * 1000;
+
+/**
+ * A series of the list: its date is the one of its latest chapter (the date of the series changes with its views as
+ * well), which is the order of the newest pages of the website.
+ */
+const mangaOf = ({ id, updatedAt, data, chapters }) => ({
+    id: data.slug || String(id),
+    title: data.title.trim(),
+    updated:
+        Date.parse((chapters && chapters[0] && chapters[0].createdAt) || updatedAt) || undefined,
+});
+
 // the number of a chapter as its address has it: 12, 12.5 (not 12.0)
 const chapterNumber = (chapter) =>
     String(Number((chapter.data && chapter.data.index) ?? chapter.chapterIndex ?? 0));
@@ -167,28 +183,93 @@ export default class Voratoon extends Connector {
         return new Manga(this, data.slug || slug, data.title.trim());
     }
 
+    /**
+     * The list: from the newest pages of the website (the latest chapter first) while the stored list has dates, up to
+     * the series that were updated before the newest one of the stored list; the whole list when there is no stored list,
+     * or too much changed since. The whole list is 30 series a page, some 360 pages, asked for three at a time.
+     */
     async _getMangas() {
-        const mangas = [];
-        for (let page = 1, last = 1; page <= last; page++) {
-            // the website takes three requests a second
-            if (page > 1) {
-                await this.wait(350);
+        const stored = await Engine.Storage.loadMangaList(this.id).catch(() => undefined);
+        const known = Array.isArray(stored) ? stored : [];
+        const newest = known.reduce((max, manga) => Math.max(max, manga.updated || 0), 0);
+        if (newest > 0) {
+            const recent = await this._recentMangas(newest - RECENT_MARGIN);
+            if (recent) {
+                const mangas = new Map(known.map((manga) => [manga.id, manga]));
+                for (const manga of recent) {
+                    mangas.set(manga.id, manga);
+                }
+                return [...mangas.values()];
             }
-            const { series, seriesMeta } = await this._flight(`/browse?page=${page}&sort=az`, [
-                'series',
-                'seriesMeta',
-            ]);
-            last = (seriesMeta && seriesMeta.lastPage) || page;
-            mangas.push(
-                ...series.map(({ id, updatedAt, data }) => ({
-                    id: data.slug || String(id),
-                    title: data.title.trim(),
-                    // the order of the list by the last update
-                    updated: Date.parse(updatedAt) || undefined,
-                })),
-            );
         }
-        return mangas;
+        return this._allMangas();
+    }
+
+    /**
+     * Three requests start in a second, for all the pages that are asked together.
+     */
+    _pace() {
+        const now = Date.now();
+        const start = Math.max(now, this._nextStart || 0);
+        this._nextStart = start + 1000 / 3;
+        return start > now ? this.wait(start - now) : Promise.resolve();
+    }
+
+    async _browse(page, sort) {
+        await this._pace();
+        const path = `/browse?page=${page}&sort=${sort}`;
+        const keys = ['series', 'seriesMeta'];
+        // a page that fails is asked for once more
+        return this._flight(path, keys).catch(async () => {
+            await this.wait(1000);
+            await this._pace();
+            return this._flight(path, keys);
+        });
+    }
+
+    /**
+     * The series that were updated since `since` [ms], from the pages of the newest chapters; nothing when more than
+     * RECENT_PAGES pages changed.
+     */
+    async _recentMangas(since) {
+        const mangas = [];
+        for (let page = 1; page <= RECENT_PAGES; page++) {
+            const { series, seriesMeta } = await this._browse(page, 'new');
+            const list = series.map(mangaOf);
+            mangas.push(...list);
+            // the pinned series come first, whatever their date
+            const reached = series.some(
+                (entry, index) => !entry.data.isPinned && (list[index].updated || 0) < since,
+            );
+            if (reached || page >= ((seriesMeta && seriesMeta.lastPage) || page)) {
+                return mangas;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * All the series, in A-Z order (which does not move while the pages are asked for), three pages at a time.
+     */
+    async _allMangas() {
+        const first = await this._browse(1, 'az');
+        const last = (first.seriesMeta && first.seriesMeta.lastPage) || 1;
+        const pages = [first.series];
+        let next = 2;
+        let failed = false;
+        const worker = async () => {
+            while (next <= last && !failed) {
+                const page = next++;
+                try {
+                    pages[page - 1] = (await this._browse(page, 'az')).series;
+                } catch (error) {
+                    failed = true;
+                    throw error;
+                }
+            }
+        };
+        await Promise.all([worker(), worker(), worker()]);
+        return pages.flat().map(mangaOf);
     }
 
     async _getChapters(manga) {
