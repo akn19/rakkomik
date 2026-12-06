@@ -7,7 +7,7 @@
 | `ci.yml` | pushes to `main` and `*.*.*` branches, pull requests | lint, deprecated dependency check and web build once (on Linux) and the unit tests on Linux, Windows and macOS. A push then [publishes the web part](#web-part); a pull request gets a [git-cliff](https://git-cliff.org) preview of the changes since the last release in its job summary |
 | `security.yml` | pushes to `main`, pull requests, every Monday | CodeQL for the JavaScript and for the workflows, and a Trivy scan of the dependencies and of the files for secrets. The results are in the Security tab. Both leave out the connectors (`src/web/mjs/connectors`): for CodeQL that is set in `.github/codeql/codeql-config.yml`, for Trivy in `skip-dirs` of the workflow |
 | `release.yml` | tags `vX.Y.Z`, by hand | waits for CI and Security of the tagged commit and stops unless they passed; the installers (the version is the tag) and their tests; only when all passed, release notes and the GitHub release with the installers; the version of the tag committed to the default branch; the AUR package when that is switched on |
-| `build-app.yml` | `release.yml`, by hand | builds the installers of Windows, macOS and Linux and the package of Arch Linux, runs the end-to-end tests on the package of each runner (`pnpm run test:package`), and uploads the packages as artifacts (only the `.deb`, `.rpm`, `.exe`, `.zip`, `.dmg` and `.pkg.tar.zst` files) |
+| `build-app.yml` | `release.yml`, by hand | builds the installers of Windows, macOS and Linux (the Debian and the RPM packages on two runners, `node build-app.js linux:deb` and `linux:rpm`) and the package of Arch Linux, runs the end-to-end tests on the package of each runner (`pnpm run test:package`; for Linux on the runner of the Debian packages, the application in the RPM packages is the same), and uploads the packages as artifacts (only the `.deb`, `.rpm`, `.exe`, `.zip`, `.dmg` and `.pkg.tar.zst` files) |
 
 A push builds the web part and nothing else: **installers are built for tags only** (or by hand from the Actions tab,
 to try the packagers). Nothing runs twice. The checks that are the same on every system run once, and the web part is
@@ -36,8 +36,9 @@ build, or a run from the Actions tab on a branch) carries the version that the f
 
 1. checks the form of the tag, and waits for the latest runs of `ci.yml` and `security.yml` of the tagged commit
    (pushed to a branch, not only docs): it stops when one did not pass, or when CI did not run for the commit;
-2. builds the installers from the tag (it calls `build-app.yml`: a runner of each of Windows, Linux and macOS, and the
-   official Arch Linux image), and the end-to-end tests run on the package of each runner;
+2. builds the installers from the tag (it calls `build-app.yml`: a runner of each of Windows and macOS, two of Linux
+   for the Debian and the RPM packages, and the official Arch Linux image), and the end-to-end tests run on the package
+   of each runner;
 3. only when all of them succeeded, writes the release notes with git-cliff from the conventional commit messages
    since the previous `v` tag (`cliff.toml`; groups: features, bug fixes, performance, refactoring, documentation,
    build/CI/tests, maintenance; commits that are not conventional are left out), and creates the GitHub release with

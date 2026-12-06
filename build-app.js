@@ -1035,10 +1035,27 @@ class ElectronPackagerDarwin extends ElectronPackager {
 }
 
 // the targets of the command line and the host that builds each of them
-const hosts = { windows: 'win32', linux: 'linux', macos: 'darwin' };
+// the platform that builds the packages of a target; `linux:deb` and `linux:rpm` are the two halves of `linux`, so that two
+// runners share the work (the RPM and the Debian packages took ten minutes one after the other)
+const hosts = {
+    windows: 'win32',
+    linux: 'linux',
+    'linux:deb': 'linux',
+    'linux:rpm': 'linux',
+    macos: 'darwin',
+};
 
 /**
- * node build-app.js [windows] [linux] [macos]
+ * The targets of a build without any: the packages of the platform that runs it.
+ * @param {string} platform
+ * @returns {string[]}
+ */
+function defaultTargets(platform) {
+    return ['windows', 'linux', 'macos'].filter((target) => hosts[target] === platform);
+}
+
+/**
+ * node build-app.js [windows] [linux | linux:deb | linux:rpm] [macos]
  * Without a target the packages of the platform that runs the build are made. The packages of Linux and macOS need
  * tools of their own platform (dpkg and rpm, hdiutil and codesign), so they can only be built there. Windows can be
  * built anywhere with bsdtar, but only a Windows host also builds the installer (Inno Setup).
@@ -1052,8 +1069,9 @@ async function main(targets) {
             );
         }
         if (target !== 'windows' && process.platform !== hosts[target]) {
+            const platform = target.split(':')[0];
             throw new Error(
-                `The ${target} packages can only be built on ${target}; the "Build Desktop Installers" workflow builds them.`,
+                `The ${target} packages can only be built on ${platform}; the "Build Desktop Installers" workflow builds them.`,
             );
         }
     }
@@ -1071,10 +1089,13 @@ async function main(targets) {
             await packager.buildZIP('64');
             await packager.buildZIP('ARM64');
         }
-        if (target === 'linux') {
+        if (target === 'linux' || target === 'linux:deb') {
             let packager = new ElectronPackagerLinux(config);
             await packager.buildDEB('64');
             await packager.buildDEB('ARM64');
+        }
+        if (target === 'linux' || target === 'linux:rpm') {
+            let packager = new ElectronPackagerLinux(config);
             await packager.buildRPM('64');
             await packager.buildRPM('ARM64');
         }
@@ -1086,16 +1107,18 @@ async function main(targets) {
     }
 }
 
-module.exports = { ElectronPackagerLinux, ElectronPackagerWindows, ElectronPackagerDarwin };
+module.exports = {
+    ElectronPackagerLinux,
+    ElectronPackagerWindows,
+    ElectronPackagerDarwin,
+    defaultTargets,
+    main,
+};
 
 if (require.main === module) {
     // exit application as soon as any uncaught exception is thrown
     process.on('unhandledRejection', (error) => {
         throw error;
     });
-    main(
-        process.argv.length > 2
-            ? process.argv.slice(2)
-            : Object.keys(hosts).filter((target) => hosts[target] === process.platform),
-    );
+    main(process.argv.length > 2 ? process.argv.slice(2) : defaultTargets(process.platform));
 }

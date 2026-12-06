@@ -27,8 +27,20 @@ jobs:
       # the installers of the other systems are worth having when one packager fails
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-    name: ${{ matrix.os }}
+        # Linux on two runners: the Debian and the RPM packages took ten minutes one after the other. The application in
+        # them is the same, so the end-to-end tests run on the runner of the Debian packages only.
+        include:
+          - os: windows-latest
+          - os: ubuntu-latest
+            target: linux:deb
+            packages: deb
+            tools: fakeroot lintian unzip xvfb
+          - os: ubuntu-latest
+            target: linux:rpm
+            packages: rpm
+            tools: fakeroot rpm unzip
+          - os: macos-latest
+    name: ${{ matrix.os }}${{ matrix.packages && format(' ({0})', matrix.packages) || '' }}
     runs-on: ${{ matrix.os }}
     # the slowest system takes a quarter of an hour: a packager or a test that hangs must not hold the runner for hours
     timeout-minutes: 45
@@ -60,21 +72,26 @@ jobs:
         run: pnpm install
       - name: Install packaging tools (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y fakeroot lintian rpm unzip xvfb
-      # builds the web part first, which every installer carries, then the installers of this platform
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.tools }}
+      # builds the web part first, which every installer carries, then the installers of this platform (of the half of
+      # them that `target` names)
       - name: Build (app)
-        run: pnpm run build:app
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: pnpm run build:web && node build-app.js $TARGET
       # Ubuntu 24.04 keeps unprivileged processes from making user namespaces, which the sandbox of Chromium needs
       # (the setuid helper of the package is not owned by root here)
       - name: Let Chromium make its sandbox (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.packages != 'rpm'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Test the packaged application
+        if: matrix.packages != 'rpm'
         run: pnpm run test:package
       - name: Upload installers
         uses: actions/upload-artifact@v7
         with:
-          name: installers-${{ matrix.os }}
+          name: installers-${{ matrix.os }}${{ matrix.packages && format('-{0}', matrix.packages) || '' }}
           path: |
             build/*.deb
             build/*.rpm

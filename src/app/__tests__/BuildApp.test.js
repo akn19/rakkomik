@@ -8,7 +8,13 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const asar = require('@electron/asar');
 const { FuseState, FuseV1Options, FuseVersion } = require('@electron/fuses');
-const { ElectronPackagerLinux, ElectronPackagerWindows } = require('../../../build-app.js');
+const {
+    ElectronPackagerLinux,
+    ElectronPackagerWindows,
+    ElectronPackagerDarwin,
+    defaultTargets,
+    main,
+} = require('../../../build-app.js');
 const config = require('../../../build-app.config');
 const {
     REPOSITORY,
@@ -102,6 +108,56 @@ describe.skipIf(process.platform === 'win32')('the maintainer scripts of the DEB
         const archive = path.join(directory, 'manual.gz');
         packager._saveFile(archive, 'text', true, 0o644);
         expect(modeOf(archive)).toBe(0o644);
+    });
+});
+
+describe('the targets of a build', () => {
+    // the packages that a build makes, without making them, on the platform that it pretends to run on
+    function plan(platform, targets) {
+        const made = [];
+        for (const [packager, methods] of [
+            [ElectronPackagerLinux, ['buildDEB', 'buildRPM']],
+            [ElectronPackagerWindows, ['buildIS', 'buildZIP']],
+            [ElectronPackagerDarwin, ['buildDMG']],
+        ]) {
+            for (const method of methods) {
+                vi.spyOn(packager.prototype, method).mockImplementation(async (architecture) => {
+                    made.push(`${method} ${architecture}`);
+                });
+            }
+        }
+        vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+        return main(targets).then(() => made);
+    }
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('should make the packages of the platform that runs the build when no target is named', () => {
+        expect(defaultTargets('linux')).toEqual(['linux']);
+        expect(defaultTargets('win32')).toEqual(['windows']);
+        expect(defaultTargets('darwin')).toEqual(['macos']);
+    });
+
+    it('should make the Debian and the RPM packages for linux, and one half of them for linux:deb or linux:rpm', async () => {
+        expect(await plan('linux', ['linux'])).toEqual([
+            'buildDEB 64',
+            'buildDEB ARM64',
+            'buildRPM 64',
+            'buildRPM ARM64',
+        ]);
+        expect(await plan('linux', ['linux:deb'])).toEqual(['buildDEB 64', 'buildDEB ARM64']);
+        expect(await plan('linux', ['linux:rpm'])).toEqual(['buildRPM 64', 'buildRPM ARM64']);
+    });
+
+    it('should refuse a target that it does not know, and the packages of Linux on another platform', async () => {
+        await expect(plan('linux', ['linux:snap'])).rejects.toThrow(
+            'Unknown target "linux:snap", use one of: windows, linux, linux:deb, linux:rpm, macos',
+        );
+        await expect(plan('darwin', ['linux:rpm'])).rejects.toThrow(
+            'The linux:rpm packages can only be built on linux;',
+        );
     });
 });
 
