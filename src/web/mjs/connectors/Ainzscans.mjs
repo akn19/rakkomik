@@ -1,7 +1,14 @@
-import Connector from '../engine/Connector.mjs';
+import LoneSeal from './templates/LoneSeal.mjs';
 import Manga from '../engine/Manga.mjs';
 
-export default class Ainzscans extends Connector {
+// the pages of advertisement that the website adds to a chapter (keiyoushi, id/ainzscansid)
+const AD_PAGE = /^(?:99[5-9](?:-\d+)?\.\w+|00\.[01]\.jpg)$/;
+
+/*
+ * Ainz Scans: an API of the LoneSeal family (see templates/LoneSeal.mjs), whose pages can be scrambled as the ones of Soul
+ * Scans, and whose chapters hold pages of advertisement.
+ */
+export default class Ainzscans extends LoneSeal {
     constructor() {
         super();
         super.id = 'ainzscans';
@@ -95,14 +102,7 @@ export default class Ainzscans extends Connector {
             });
     }
 
-    async _getPages(chapter) {
-        const request = new Request(
-            new URL('./series/comic/' + chapter.manga.id + '/chapter/' + chapter.id, this.api),
-            this.requestOptions,
-        );
-        const data = await this.fetchJSON(request);
-        return data.chapter.pages.map((page) =>
-            new URL(page.image_url, this.api).href.replace(/^http:/, 'https:'),
-        );
+    _isAdPage(url) {
+        return AD_PAGE.test(new URL(url).pathname.split('/').pop());
     }
 }

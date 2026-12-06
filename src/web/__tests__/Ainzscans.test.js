@@ -1,0 +1,106 @@
+// Ainz Scans: an API of the LoneSeal family (templates/LoneSeal.mjs, as Soul Scans). The pages of a chapter are on several
+// hosts; the ones on Blogger come in a size that the address names (/s1600/, a long page 128 pixels wide), so they are
+// asked for in their full size, and the pages of advertisement that the website adds (995 to 999, 00.0 and 00.1) are left
+// out. The answers here have the shape that the API gave on 2026-12-06 for disastrous-necromancer.
+
+let Ainzscans = null;
+
+beforeAll(async () => {
+    Ainzscans = (await import('../mjs/connectors/Ainzscans.mjs')).default;
+});
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+});
+
+const json = (value, status = 200) =>
+    new Response(JSON.stringify(value), {
+        status,
+        headers: { 'content-type': 'application/json' },
+    });
+
+const payloadOf = (uri) =>
+    JSON.parse(Buffer.from(new URL(uri).searchParams.get('payload'), 'base64').toString());
+
+const BLOGGER = 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEj';
+
+function createConnector(pages, flags = {}) {
+    const requests = [];
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(async (request) => {
+            requests.push(request.url);
+            return json({ chapter: { is_scrambled: null, ...flags, pages } });
+        }),
+    );
+    return { connector: new Ainzscans(), requests };
+}
+
+const chapter = {
+    id: 'chapter-77',
+    title: 'Chapter 77',
+    manga: { id: 'disastrous-necromancer' },
+};
+
+describe('Ainz Scans', () => {
+    it('should ask for the pages on Blogger in their full size, and keep the ones of other hosts as they are', async () => {
+        const { connector, requests } = createConnector([
+            { image_url: `${BLOGGER}/s1600/000-1.png`, scramble_data: null },
+            { image_url: 'https://cdn-2.uqni.net/users/244/2026/12/001-327-210516.jpeg' },
+            { image_url: 'https://yuucdn.com/a/002.webp' },
+        ]);
+
+        expect(await connector._getPages(chapter)).toEqual([
+            `${BLOGGER}/s0/000-1.png`,
+            'https://cdn-2.uqni.net/users/244/2026/12/001-327-210516.jpeg',
+            'https://yuucdn.com/a/002.webp',
+        ]);
+        expect(requests).toEqual([
+            'https://api.ainzscans01.com/api/series/comic/disastrous-necromancer/chapter/chapter-77',
+        ]);
+    });
+
+    it('should leave out the pages of advertisement that the website adds to a chapter', async () => {
+        const { connector } = createConnector(
+            [
+                '001-327-210516.jpeg',
+                '014-67343.jpeg',
+                '997-488404.jpeg',
+                '998-290398.jpeg',
+                '999-770349.jpeg',
+                '995.webp',
+                '00.0.jpg',
+                '00.1.jpg',
+                '00.2.jpg',
+                '1997-1.jpeg',
+            ].map((name) => ({ image_url: `https://cdn-2.uqni.net/users/244/2026/12/${name}` })),
+        );
+
+        const pages = await connector._getPages(chapter);
+
+        expect(pages.map((url) => url.split('/').pop())).toEqual([
+            '001-327-210516.jpeg',
+            '014-67343.jpeg',
+            '00.2.jpg',
+            '1997-1.jpeg',
+        ]);
+    });
+
+    it('should put a scrambled page together again with its key, as Soul Scans does', async () => {
+        const { connector } = createConnector([
+            { image_url: `${BLOGGER}/s1600/001.png`, scramble_data: '2x2:3,0,1,2' },
+        ]);
+
+        const [page] = await connector._getPages(chapter);
+
+        expect(payloadOf(page)).toEqual({ url: `${BLOGGER}/s0/001.png`, scramble: '2x2:3,0,1,2' });
+    });
+
+    it('should say why a chapter has no pages, with the name of the website', async () => {
+        const { connector } = createConnector([], { is_locked: true });
+        await expect(connector._getPages(chapter)).rejects.toThrow(
+            '"Chapter 77" is locked on Ainz Scans.',
+        );
+    });
+});

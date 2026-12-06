@@ -1,4 +1,4 @@
-import Connector from '../engine/Connector.mjs';
+import LoneSeal from './templates/LoneSeal.mjs';
 import Manga from '../engine/Manga.mjs';
 import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
@@ -8,71 +8,9 @@ import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
  * that the site scrambles (cut into tiles that are put in another order) are put together again.
  */
 
-// `scramble_data` of a page: "<columns>x<rows>:<the place of each tile>"
-const SCRAMBLE = /^(\d+)x(\d+):(\d+(?:,\d+)*)$/;
+export { parseScrambleKey, unscramble, fullResolution } from './templates/LoneSeal.mjs';
 
-/**
- * @param {string} [data] the `scramble_data` of a page
- * @returns {{cols: number, rows: number, order: number[]}|null}
- */
-export function parseScrambleKey(data) {
-    const match = SCRAMBLE.exec(data || '');
-    if (!match) {
-        return null;
-    }
-    const key = {
-        cols: Number(match[1]),
-        rows: Number(match[2]),
-        order: match[3].split(',').map(Number),
-    };
-    return key.cols > 0 && key.rows > 0 && key.order.length === key.cols * key.rows ? key : null;
-}
-
-/**
- * The tile at place `from` of the scrambled image goes to place `key.order[from]`, as the reader of the site draws it.
- * @param {Blob} image
- * @param {{cols: number, rows: number, order: number[]}} key
- * @returns {Promise<Blob>} a WebP
- */
-export async function unscramble(image, key) {
-    const scrambled = await createImageBitmap(image);
-    const width = Math.floor(scrambled.width / key.cols);
-    const height = Math.floor(scrambled.height / key.rows);
-    if (width === 0 || height === 0) {
-        throw new Error('Failed to read the scrambled image!');
-    }
-    const canvas = new OffscreenCanvas(width * key.cols, height * key.rows);
-    const context = canvas.getContext('2d');
-    key.order.forEach((to, from) => {
-        context.drawImage(
-            scrambled,
-            (from % key.cols) * width,
-            Math.floor(from / key.cols) * height,
-            width,
-            height,
-            (to % key.cols) * width,
-            Math.floor(to / key.cols) * height,
-            width,
-            height,
-        );
-    });
-    return canvas.convertToBlob({ type: 'image/webp', quality: 1 });
-}
-
-/**
- * An image on Blogger is asked for in its full size (`s0`): its address names a size (`/s1600/`, `=w800-h1200`), which
- * makes a long page small.
- * @param {string} url
- * @returns {string}
- */
-export function fullResolution(url) {
-    if (!url.includes('googleusercontent.com') && !url.includes('bp.blogspot.com')) {
-        return url;
-    }
-    return url.replace(/=[swh]\d+[^/?]*($|\?)/gi, '=s0$1').replace(/\/[swh]\d+[^/]*\//gi, '/s0/');
-}
-
-export default class SoulsSans extends Connector {
+export default class SoulsSans extends LoneSeal {
     constructor() {
         super();
         super.id = 'soulscans';
@@ -181,51 +119,5 @@ export default class SoulsSans extends Connector {
                 title: unit.is_locked ? `🔒 ${title}` : title,
             };
         });
-    }
-
-    async _getPages(chapter) {
-        const data = await this.fetchJSON(
-            this._apiRequest(`series/comic/${chapter.manga.id}/chapter/${chapter.id}`),
-        );
-        const details = data.chapter || {};
-        const pages = details.pages || [];
-        if (pages.length === 0) {
-            if (details.rate_limited) {
-                throw new Error('Soul Scans limits the requests, try again later.');
-            }
-            if (details.is_locked || details.password_required) {
-                throw new Error(`"${chapter.title}" is locked on Soul Scans.`);
-            }
-            if (details.login_required) {
-                throw new Error(`"${chapter.title}" needs a login on Soul Scans.`);
-            }
-        }
-        if (
-            details.is_scrambled &&
-            pages.length > 0 &&
-            pages.every((page) => !page.scramble_data)
-        ) {
-            throw new Error(
-                'The images of this chapter are scrambled without the key of the site.',
-            );
-        }
-        return pages.map((page) => {
-            const url = fullResolution(page.image_url.replace(/^http:/, 'https:'));
-            return page.scramble_data
-                ? this.createConnectorURI({ url, scramble: page.scramble_data })
-                : url;
-        });
-    }
-
-    async _handleConnectorURI(payload) {
-        const response = await fetch(new Request(payload.url, this.requestOptions));
-        if (!response.ok) {
-            throw new Error(
-                `Failed to receive content from "${payload.url}" (status: ${response.status}) - ${response.statusText}`,
-            );
-        }
-        const image = await response.blob();
-        const key = parseScrambleKey(payload.scramble);
-        return this._blobToBuffer(key ? await unscramble(image, key) : image);
     }
 }
