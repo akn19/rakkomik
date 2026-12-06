@@ -4,8 +4,10 @@ import { base64ToBytes } from '../engine/Crypto.mjs';
 
 // The helpers of a script that runs in a page of the website (see `_runInPage`). `api(endpoint, init)` asks the API the
 // way the website does: with the visit token that the website gives its pages (header X-WM-Visit, fetched again when the
-// API says that it is no longer valid) and the login, if there is one. `image(url)` reads an image as base64. A response
-// that is the check of Cloudflare stops the script as `challenged`.
+// API says that it is no longer valid) and the login, if there is one, two requests a second (keiyoushi: rateLimit(2)).
+// A token answers about 40 requests and then 429 until it expires, so a 429 gets a new token once; only a 429 for the new
+// one is the limit of the website. `image(url)` reads an image as base64. A response that is the check of Cloudflare
+// stops the script as `challenged`.
 const PAGE_HELPERS = `
     const challenged = (response) => {
         if (response.headers.get('cf-mitigated') === 'challenge') {
@@ -13,13 +15,22 @@ const PAGE_HELPERS = `
         }
     };
     let visit;
+    let lastCall = 0;
+    const pace = async () => {
+        const wait = lastCall + apiPace - Date.now();
+        if (wait > 0) {
+            await new Promise((resolve) => setTimeout(resolve, wait));
+        }
+        lastCall = Date.now();
+    };
     const visitToken = async () => {
         const response = await fetch('/api/visit-token');
         challenged(response);
         const { token } = await response.json();
         return token;
     };
-    const api = async (endpoint, init = {}, retries = 2) => {
+    const api = async (endpoint, init = {}, retries = 2, freshToken = true) => {
+        await pace();
         visit = visit || (await visitToken());
         const headers = { ...init.headers, 'X-WM-Visit': visit };
         if (authorization) {
@@ -27,6 +38,11 @@ const PAGE_HELPERS = `
         }
         const response = await fetch('/api/' + endpoint, { ...init, headers });
         challenged(response);
+        // the token has answered its requests: a new one goes on
+        if (response.status === 429 && freshToken) {
+            visit = undefined;
+            return api(endpoint, init, retries, false);
+        }
         // the website limits the requests of a visitor (the list of the comics above all), for up to an hour
         if (response.status === 429) {
             const minutes = Math.ceil(Number(response.headers.get('retry-after')) / 60);
@@ -39,7 +55,7 @@ const PAGE_HELPERS = `
         if (retries > 0 && (expired || response.status >= 500)) {
             visit = expired ? undefined : visit;
             await new Promise((resolve) => setTimeout(resolve, 1000));
-            return api(endpoint, init, retries - 1);
+            return api(endpoint, init, retries - 1, freshToken);
         }
         const data = await response.json().catch(() => undefined);
         if (!response.ok) {
@@ -93,6 +109,8 @@ export default class WestManga extends Connector {
 
         this.token = undefined;
         this._credentials = undefined;
+        // the time between two requests of the API [ms]: two a second (keiyoushi: rateLimit(2))
+        this.apiPace = 500;
 
         // Memicu proses login saat HakuNeko dimuat atau saat pengaturan disimpan
         Engine.Settings.addEventListener('loaded', this._onSettingsChanged.bind(this));
@@ -294,6 +312,7 @@ export default class WestManga extends Connector {
     async _runInPage(body, timeout) {
         const script = `(async () => {
             const authorization = ${JSON.stringify(this.token ? 'Bearer ' + this.token : null)};
+            const apiPace = ${Number(this.apiPace) || 0};
             ${PAGE_HELPERS}
             try {
                 return { result: await (async () => { ${body} })() };

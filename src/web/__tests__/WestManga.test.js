@@ -91,6 +91,13 @@ function createEngine(site, { stored } = {}) {
 
 const comic = (slug, title) => ({ slug, title });
 
+// the connector, without the time between the requests of the API (see the test of the pace)
+function createConnector() {
+    const connector = new WestManga.default();
+    connector.apiPace = 0;
+    return connector;
+}
+
 describe('the API of WestManga', () => {
     it('should ask the API from a light page of the website, with the visit token of the website', async () => {
         const site = createSite({
@@ -100,7 +107,7 @@ describe('the API of WestManga', () => {
             },
         });
         const fetchUI = createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         const manga = await connector._getMangaFromURI(new URL(SITE + '/comic/solo-leveling'));
 
@@ -119,7 +126,7 @@ describe('the API of WestManga', () => {
             routes: { 'comic/solo-leveling': () => json({ data: { title: 'Solo Leveling' } }) },
         });
         const fetchUI = createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         await connector._getMangaFromURI(new URL(SITE + '/comic/solo-leveling'));
 
@@ -135,7 +142,7 @@ describe('the API of WestManga', () => {
         fetchUI.mockImplementation(async (request, script) =>
             script === 'true' ? true : (0, eval)(script),
         );
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         await expect(connector.fetchAPI('comic/solo-leveling')).rejects.toThrow(
             /check of the website/,
@@ -154,7 +161,7 @@ describe('the API of WestManga', () => {
             },
         });
         createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         const { data } = await connector.fetchAPI('comic/solo-leveling');
 
@@ -165,7 +172,31 @@ describe('the API of WestManga', () => {
         expect(tokens).toEqual([TOKEN + 1, TOKEN + 2]);
     });
 
-    it('should stop at the limit of the requests and say when to try again, without asking again', async () => {
+    it('should get a new token when the API answers 429 for the one it has, and go on with it', async () => {
+        // a token answers its requests, then 429 until it expires
+        const site = createSite({
+            routes: {
+                'comic/solo-leveling': (path, headers) =>
+                    headers.get('X-WM-Visit') === TOKEN + 1
+                        ? json({ message: 'Too many requests, please slow down.' }, 429, {
+                              'retry-after': '3600',
+                          })
+                        : json({ data: { title: 'Solo Leveling' } }),
+            },
+        });
+        createEngine(site);
+
+        const data = await createConnector().fetchAPI('comic/solo-leveling');
+
+        expect(data.data.title).toBe('Solo Leveling');
+        expect(
+            site.requests
+                .filter(({ path }) => path === '/api/comic/solo-leveling')
+                .map(({ headers }) => headers.get('X-WM-Visit')),
+        ).toEqual([TOKEN + 1, TOKEN + 2]);
+    });
+
+    it('should stop at the limit of the requests when a new token gets 429 as well, and say when to try again', async () => {
         const site = createSite({
             routes: {
                 contents: () =>
@@ -175,14 +206,38 @@ describe('the API of WestManga', () => {
             },
         });
         createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         await expect(connector._getMangas()).rejects.toThrow(
             'WestManga limits the requests, try again in 60 minutes',
         );
         expect(site.requests.filter(({ path }) => path.startsWith('/api/contents'))).toHaveLength(
-            1,
+            2,
         );
+        expect(site.tokens).toBe(2);
+    });
+
+    it('should leave half a second between two requests of the API of one script', async () => {
+        vi.useFakeTimers();
+        const times = [];
+        const site = createSite({
+            routes: {
+                'comic/': () => {
+                    times.push(Date.now());
+                    return json({ data: { chapters: [] } });
+                },
+            },
+        });
+        createEngine(site);
+        const connector = new WestManga.default();
+
+        const run = connector._runInPage(
+            "await api('comic/a'); await api('comic/b'); await api('comic/c'); return true;",
+        );
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(await run).toBe(true);
+        expect(times.map((time) => time - times[0])).toEqual([0, 500, 1000]);
+        vi.useRealTimers();
     });
 
     it('should give the error of the API with its message', async () => {
@@ -190,7 +245,7 @@ describe('the API of WestManga', () => {
             routes: { 'comic/missing': () => json({ message: 'Not found', status: false }, 404) },
         });
         createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         await expect(connector.fetchAPI('comic/missing')).rejects.toThrow(
             /status: 404\) - Not found/,
@@ -202,7 +257,7 @@ describe('the API of WestManga', () => {
             routes: { 'comic/solo-leveling': () => json({ data: { title: 'Solo Leveling' } }) },
         });
         const fetchUI = createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
         connector.config.url.value = 'https://v2.westmanga.my/ ';
 
         await connector.fetchAPI('comic/solo-leveling');
@@ -270,7 +325,7 @@ describe('the content of WestManga', () => {
         const { site, asked } = listingSite({ catalog });
         const fetchUI = createEngine(site);
 
-        const mangas = await new WestManga.default()._getMangas();
+        const mangas = await createConnector()._getMangas();
 
         expect(asked).toEqual(['Az 1', 'Az 2']);
         expect(mangas).toHaveLength(26);
@@ -290,7 +345,7 @@ describe('the content of WestManga', () => {
         const { site, asked } = listingSite({ catalog, added });
         createEngine(site, { stored: storedOf(catalog.slice(0, 98)) });
 
-        const mangas = await new WestManga.default()._getMangas();
+        const mangas = await createConnector()._getMangas();
 
         expect(asked).toEqual(['Added 1']);
         expect(mangas).toHaveLength(100);
@@ -312,7 +367,7 @@ describe('the content of WestManga', () => {
         const { site, asked } = listingSite({ catalog, added });
         createEngine(site, { stored: storedOf(catalog.slice(0, 40)) });
 
-        const mangas = await new WestManga.default()._getMangas();
+        const mangas = await createConnector()._getMangas();
 
         expect(asked).toEqual(['Added 1', 'Added 2']);
         expect(new Set(mangas.map(({ id }) => id)).size).toBe(80);
@@ -324,7 +379,7 @@ describe('the content of WestManga', () => {
         // the first 100 in A-Z order arrived before the limit stopped the last update
         createEngine(site, { stored: storedOf(catalog.slice(0, 100)) });
 
-        const mangas = await new WestManga.default()._getMangas();
+        const mangas = await createConnector()._getMangas();
 
         // the added comics are known already, but the list is short of the total: A-Z from two pages before its end
         expect(asked).toEqual(['Added 1', 'Az 3', 'Az 4', 'Az 5', 'Az 6', 'Az 7', 'Az 8']);
@@ -337,9 +392,10 @@ describe('the content of WestManga', () => {
         createEngine(site);
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-        const mangas = await new WestManga.default()._getMangas();
+        const mangas = await createConnector()._getMangas();
 
-        expect(asked).toEqual(['Az 1', 'Az 2', 'Az 3']);
+        // the third page gets 429, and with a new token as well
+        expect(asked).toEqual(['Az 1', 'Az 2', 'Az 3', 'Az 3']);
         expect(mangas).toHaveLength(50);
         expect(warn).toHaveBeenCalledWith(
             'WestManga: 50 of 100 comics so far. WestManga limits the requests, try again in 60 minutes to get the rest.',
@@ -364,7 +420,7 @@ describe('the content of WestManga', () => {
             },
         });
         createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         const chapters = await connector._getChapters({ id: 'solo-leveling' });
 
@@ -389,7 +445,7 @@ describe('the content of WestManga', () => {
             },
         });
         const fetchUI = createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         const pages = await connector._getPages({ id: 'solo-leveling-chapter-1' });
         expect(pages.every((page) => page.startsWith('connector://westmanga'))).toBe(true);
@@ -423,7 +479,7 @@ describe('the login of WestManga', () => {
             },
         });
         createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         await connector._login('reader@example.com', 'pass "word"');
         await connector.fetchAPI('comic/solo-leveling');
@@ -446,7 +502,7 @@ describe('the login of WestManga', () => {
             },
         });
         const fetchUI = createEngine(site);
-        const connector = new WestManga.default();
+        const connector = createConnector();
 
         await connector._login('', '');
         expect(fetchUI).not.toHaveBeenCalled();
