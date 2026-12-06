@@ -1,8 +1,11 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
+// the newest pages that an update of the list reads before it takes the whole list
+const RECENT_PAGES = 20;
 // the units of the dates that the list gives (in English, or in Indonesian)
 const UNITS = {
     second: 1000,
@@ -64,10 +67,10 @@ export default class Mgkomik extends Connector {
         return uri.hostname === new URL(this.url).hostname && uri.pathname.startsWith('/komik/');
     }
 
-    _createMangaRequest(page) {
+    _createMangaRequest(page, order = 'alphabet') {
         let uri = new URL('/komik/', this.url);
         uri.searchParams.set('filter', '');
-        uri.searchParams.set('order_by', 'alphabet');
+        uri.searchParams.set('order_by', order);
         uri.searchParams.set('page', page);
         return new Request(uri, this.requestOptions);
     }
@@ -127,22 +130,55 @@ export default class Mgkomik extends Connector {
         return new Manga(this, id, title);
     }
 
+    /**
+     * The list: from the pages of the latest updates while the stored list has dates, up to a page whose comics were all
+     * updated a day before the newest one of the stored list (the order of those pages is not exact, and the dates are
+     * "3 hours ago"); the whole list (20 comics a page, some 300 pages, three at a time) when there is no stored list,
+     * or too much changed since.
+     */
     async _getMangas() {
-        let mangaList = [];
-        let totalPages = 1;
-        for (let page = 1; page <= totalPages; page++) {
-            let data = await this._getMangasPage(page);
-            totalPages = Math.max(totalPages, data.totalPages);
-            if (!data.mangas.length) {
-                break;
+        const stored = await Engine.Storage.loadMangaList(this.id).catch(() => undefined);
+        const known = Array.isArray(stored) ? stored : [];
+        const newest = known.reduce((max, manga) => Math.max(max, manga.updated || 0), 0);
+        if (newest > 0) {
+            const recent = await this._recentMangas(newest - DAY);
+            if (recent) {
+                const mangas = new Map(known.map((manga) => [manga.id, manga]));
+                for (const manga of recent) {
+                    mangas.set(manga.id, manga);
+                }
+                return [...mangas.values()];
             }
-            mangaList.push(...data.mangas);
         }
-        return mangaList;
+        const first = await this._getMangasPage(1);
+        const rest = await inParallel(
+            pagesFrom(2, first.totalPages),
+            async (page) => (await this._getMangasPage(page)).mangas,
+            { concurrency: 3, perSecond: 3, wait: this.wait.bind(this) },
+        );
+        return [first.mangas, ...rest].flat();
     }
 
-    async _getMangasPage(page) {
-        let request = this._createMangaRequest(page);
+    async _recentMangas(since) {
+        const mangas = [];
+        for (let page = 1; page <= RECENT_PAGES; page++) {
+            if (page > 1) {
+                await this.wait(350);
+            }
+            const data = await this._getMangasPage(page, 'latest');
+            mangas.push(...data.mangas);
+            const reached =
+                data.mangas.length === 0 ||
+                data.mangas.every((manga) => (manga.updated || 0) < since);
+            if (reached || page >= data.totalPages) {
+                return mangas;
+            }
+        }
+        return null;
+    }
+
+    async _getMangasPage(page, order) {
+        let request = this._createMangaRequest(page, order);
         let dom = (await this.fetchDOM(request, 'body'))[0];
         this._assertReadablePage(dom, request.url);
         let mangas = [...dom.querySelectorAll(this.queryMangas)].map((element) => {
