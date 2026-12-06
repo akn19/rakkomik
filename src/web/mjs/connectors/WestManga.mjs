@@ -137,52 +137,74 @@ export default class WestManga extends Connector {
     }
 
     /**
-     * The list of the comics, built up over the updates: the API gives 25 titles a page and answers 429 for an hour after
-     * about 250 requests, while the whole list has some 275 pages. An update with a stored list asks for the comics that
-     * were added last (newest first) until a page holds a title that is known, and adds them to the list. A list that is not
-     * complete yet (the first update, or one that the limit stopped) goes on in A-Z order from about where it ended. When
-     * the limit stops an update, what arrived is kept, and the next update goes on from there.
+     * The list of the comics, built up over the updates: the API gives 25 comics a page (some 280 pages), each with the
+     * time of its latest chapter. An update of a stored list with dates reads the pages of the latest updates, up to the
+     * comics that were updated before the newest one of the stored list (an hour before it), which brings the new comics
+     * and the new dates. The whole list (the first update, or a stored list without dates) and the rest of a list that is
+     * not complete (one that the limit of the website stopped) are read in A-Z order, two pages at a time. When the limit
+     * stops an update, what arrived is kept, and the next update goes on from about where it ended.
      */
     async _getMangas() {
         const stored = await Engine.Storage.loadMangaList(this.id).catch(() => undefined);
         const known = Array.isArray(stored) ? stored : [];
+        const newest = known.reduce((max, manga) => Math.max(max, manga.updated || 0), 0);
+        // a list without dates is read again from the start, to get them
+        const startPage = newest > 0 ? Math.max(1, Math.floor(known.length / 25) - 1) : 1;
         const { comics, total, limited } = await this._runInPage(
             `const known = new Set(${JSON.stringify(known.map((manga) => manga.id))});
-            const comics = [];
+            const comics = new Map();
             let total = 0;
             let limited = null;
-            // the comics of a page that are not known yet; whether all of them were new
+            let stopped = false;
+            // the time of the latest chapter of a comic [ms]
+            const updatedOf = (comic) => {
+                const chapter = (comic.lastChapters || [])[0];
+                const time = chapter && chapter.updated_at && chapter.updated_at.time;
+                return time ? time * 1000 : 0;
+            };
             const take = (data) => {
-                const fresh = data.filter(({ slug }) => !known.has(slug));
-                fresh.forEach(({ slug, title }) => {
-                    known.add(slug);
-                    comics.push({ slug, title });
-                });
-                return fresh.length === data.length;
+                for (const comic of data) {
+                    comics.set(comic.slug, { slug: comic.slug, title: comic.title, updated: updatedOf(comic) || null });
+                }
             };
             const list = async (order, page) => {
                 const { data, paginator } = await api('contents?page=' + page + '&per_page=25&type=Comic&orderBy=' + order);
                 total = (paginator && paginator.total) || total;
-                return { data: data || [], last: !paginator || paginator.current_page >= paginator.last_page };
+                return { data: data || [], lastPage: (paginator && paginator.last_page) || page };
             };
             try {
-                if (known.size > 0) {
-                    for (let page = 1; ; page++) {
-                        const { data, last } = await list('Added', page);
-                        if (!take(data) || last || data.length === 0) {
-                            break;
-                        }
-                    }
-                }
-                if (known.size === 0 || known.size < total) {
-                    // two pages before the point where the list ended: titles may have moved since
-                    for (let page = Math.max(1, Math.floor(${known.length} / 25) - 1); ; page++) {
-                        const { data, last } = await list('Az', page);
+                let whole = ${newest} === 0;
+                if (!whole) {
+                    const since = ${newest} - 60 * 60 * 1000;
+                    whole = true;
+                    for (let page = 1; page <= 20; page++) {
+                        const { data, lastPage } = await list('Update', page);
                         take(data);
-                        if (last || data.length === 0) {
+                        if (data.length === 0 || page >= lastPage || data.some((comic) => updatedOf(comic) < since)) {
+                            whole = false;
                             break;
                         }
                     }
+                    // a list that is short of the total goes on in A-Z order
+                    const count = new Set([...known, ...comics.keys()]).size;
+                    whole = whole || count < total;
+                }
+                if (whole) {
+                    const first = await list('Az', ${startPage});
+                    take(first.data);
+                    let next = ${startPage} + 1;
+                    const worker = async () => {
+                        while (next <= first.lastPage && !stopped) {
+                            const page = next++;
+                            try {
+                                take((await list('Az', page)).data);
+                            } catch (error) {
+                                stopped = true;
+                                throw error;
+                            }
+                        }
+                    };
+                    await Promise.all([worker(), worker()]);
                 }
             } catch (error) {
                 if (!error.limited) {
@@ -190,25 +212,27 @@ export default class WestManga extends Connector {
                 }
                 limited = error.message;
             }
-            return { comics, total, limited };`,
+            return { comics: [...comics.values()], total, limited };`,
             15 * 60 * 1000,
         );
-        const mangas = [
-            ...known,
-            ...comics.map(({ slug, title }) => ({
+        const mangas = new Map(known.map((manga) => [manga.id, manga]));
+        for (const { slug, title, updated } of comics) {
+            mangas.set(slug, {
                 id: slug,
                 title: title.replace(/bahasa indonesia/i, '').trim(),
-            })),
-        ];
+                // the order of the list by the last update
+                updated: updated || undefined,
+            });
+        }
         if (limited) {
             if (comics.length === 0) {
                 throw new Error(limited);
             }
             console.warn(
-                `${this.label}: ${mangas.length} of ${total} comics so far. ${limited} to get the rest.`,
+                `${this.label}: ${mangas.size} of ${total} comics so far. ${limited} to get the rest.`,
             );
         }
-        return mangas;
+        return [...mangas.values()];
     }
 
     async _getChapters(manga) {

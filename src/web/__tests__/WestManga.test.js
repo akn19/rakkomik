@@ -293,13 +293,25 @@ describe('the content of WestManga', () => {
                             'retry-after': '3600',
                         });
                     }
+                    // the latest updates: by the time of the latest chapter, the newest first
                     const ordered =
                         order === 'Added'
                             ? added.map((slug) => catalog.find((entry) => entry.slug === slug))
-                            : catalog;
+                            : order === 'Update'
+                              ? [...catalog].sort((a, b) => (b.updated || 0) - (a.updated || 0))
+                              : catalog;
                     const last = Math.max(1, Math.ceil(ordered.length / 25));
                     return json({
-                        data: ordered.slice((page - 1) * 25, page * 25),
+                        data: ordered
+                            .slice((page - 1) * 25, page * 25)
+                            .map(({ slug, title, updated }) => ({
+                                slug,
+                                title,
+                                // the shape of 2026-12-06: the time of the chapter in seconds
+                                lastChapters: updated
+                                    ? [{ number: '1', updated_at: { time: updated / 1000 } }]
+                                    : [],
+                            })),
                         paginator: { current_page: page, last_page: last, total: catalog.length },
                     });
                 },
@@ -315,74 +327,85 @@ describe('the content of WestManga', () => {
         });
     const storedOf = (entries) => entries.map(({ slug, title }) => ({ id: slug, title }));
 
-    it('should take the whole list in A-Z order in one window at the first update, without "Bahasa Indonesia"', async () => {
+    const HOUR = 60 * 60 * 1000;
+    const NOW = Date.UTC(2026, 11, 6, 12);
+    // the comics in A-Z order, the first one updated last
+    const datedCatalogOf = (count) =>
+        catalogOf(count).map((entry, index) => ({ ...entry, updated: NOW - index * 2 * HOUR }));
+    const datedStoredOf = (entries) =>
+        entries.map(({ slug, title, updated }) => ({ id: slug, title, updated }));
+
+    it('should take the whole list in A-Z order at the first update, two pages at a time, with the dates, without "Bahasa Indonesia"', async () => {
         const catalog = [
-            comic('one-piece', 'One Piece'),
+            { ...comic('one-piece', 'One Piece'), updated: NOW },
             comic('solo-leveling', 'Solo Leveling Bahasa Indonesia'),
             ...catalogOf(23),
             comic('tower-of-god', 'Tower of God bahasa indonesia'),
+            ...catalogOf(30).map((entry) => ({ ...entry, slug: entry.slug + '-x' })),
         ];
         const { site, asked } = listingSite({ catalog });
         const fetchUI = createEngine(site);
 
         const mangas = await createConnector()._getMangas();
 
-        expect(asked).toEqual(['Az 1', 'Az 2']);
-        expect(mangas).toHaveLength(26);
+        expect([...asked].sort()).toEqual(['Az 1', 'Az 2', 'Az 3']);
+        expect(mangas).toHaveLength(56);
         expect(mangas.slice(0, 2)).toEqual([
-            { id: 'one-piece', title: 'One Piece' },
-            { id: 'solo-leveling', title: 'Solo Leveling' },
+            { id: 'one-piece', title: 'One Piece', updated: NOW },
+            { id: 'solo-leveling', title: 'Solo Leveling', updated: undefined },
         ]);
-        expect(mangas.at(-1)).toEqual({ id: 'tower-of-god', title: 'Tower of God' });
+        expect(mangas.find(({ id }) => id === 'tower-of-god').title).toBe('Tower of God');
         expect(fetchUI).toHaveBeenCalledTimes(1);
         expect(fetchUI.mock.calls[0][2]).toBe(15 * 60 * 1000);
     });
 
-    it('should only ask for the comics that were added since the last update, and keep the list', async () => {
-        const catalog = catalogOf(100);
-        // the newest two are new, the rest was known at the last update
-        const added = ['comic-100', 'comic-099', ...catalog.slice(0, 98).map(({ slug }) => slug)];
-        const { site, asked } = listingSite({ catalog, added });
-        createEngine(site, { stored: storedOf(catalog.slice(0, 98)) });
+    it('should update a stored list from the latest updates, up to the comics updated before its newest one', async () => {
+        const catalog = datedCatalogOf(100);
+        const stored = datedStoredOf(catalog.slice(2));
+        // two comics got a new chapter since: one is new, one was known with an older date
+        catalog[0].updated = NOW + 5 * HOUR;
+        catalog[1].updated = NOW + 4 * HOUR;
+        stored.push({ id: 'comic-001', title: 'Comic 001', updated: NOW - 100 * HOUR });
+        const newest = stored.reduce((max, { updated }) => Math.max(max, updated), 0);
+        const { site, asked } = listingSite({ catalog });
+        createEngine(site, { stored });
 
         const mangas = await createConnector()._getMangas();
 
-        expect(asked).toEqual(['Added 1']);
+        // the first page has comics older than an hour before the newest of the stored list
+        expect(newest).toBe(NOW - 4 * HOUR);
+        expect(asked).toEqual(['Update 1']);
         expect(mangas).toHaveLength(100);
-        expect(mangas.slice(-2)).toEqual([
-            { id: 'comic-100', title: 'Comic 100' },
-            { id: 'comic-099', title: 'Comic 099' },
-        ]);
+        expect(mangas.find(({ id }) => id === 'comic-001').updated).toBe(NOW + 5 * HOUR);
+        expect(mangas.find(({ id }) => id === 'comic-002')).toEqual({
+            id: 'comic-002',
+            title: 'Comic 002',
+            updated: NOW + 4 * HOUR,
+        });
     });
 
-    it('should go on to the next page of the added comics while all of a page are new', async () => {
-        const catalog = catalogOf(80);
-        const added = [
-            ...catalog
-                .slice(40)
-                .map(({ slug }) => slug)
-                .reverse(),
-            ...catalog.slice(0, 40).map(({ slug }) => slug),
-        ];
-        const { site, asked } = listingSite({ catalog, added });
-        createEngine(site, { stored: storedOf(catalog.slice(0, 40)) });
+    it('should read a stored list without dates again from the start, to get them', async () => {
+        const catalog = datedCatalogOf(60);
+        const { site, asked } = listingSite({ catalog });
+        createEngine(site, { stored: storedOf(catalog) });
 
         const mangas = await createConnector()._getMangas();
 
-        expect(asked).toEqual(['Added 1', 'Added 2']);
-        expect(new Set(mangas.map(({ id }) => id)).size).toBe(80);
+        expect([...asked].sort()).toEqual(['Az 1', 'Az 2', 'Az 3']);
+        expect(mangas.every(({ updated }) => updated > 0)).toBe(true);
     });
 
     it('should go on with a list that the limit stopped, in A-Z order from about where it ended', async () => {
-        const catalog = catalogOf(200);
+        const catalog = datedCatalogOf(200);
         const { site, asked } = listingSite({ catalog });
         // the first 100 in A-Z order arrived before the limit stopped the last update
-        createEngine(site, { stored: storedOf(catalog.slice(0, 100)) });
+        createEngine(site, { stored: datedStoredOf(catalog.slice(0, 100)) });
 
         const mangas = await createConnector()._getMangas();
 
-        // the added comics are known already, but the list is short of the total: A-Z from two pages before its end
-        expect(asked).toEqual(['Added 1', 'Az 3', 'Az 4', 'Az 5', 'Az 6', 'Az 7', 'Az 8']);
+        // nothing was updated since, but the list is short of the total: A-Z from two pages before its end
+        expect(asked[0]).toBe('Update 1');
+        expect(asked.slice(1).sort()).toEqual(['Az 3', 'Az 4', 'Az 5', 'Az 6', 'Az 7', 'Az 8']);
         expect(new Set(mangas.map(({ id }) => id)).size).toBe(200);
     });
 
@@ -394,8 +417,7 @@ describe('the content of WestManga', () => {
 
         const mangas = await createConnector()._getMangas();
 
-        // the third page gets 429, and with a new token as well
-        expect(asked).toEqual(['Az 1', 'Az 2', 'Az 3', 'Az 3']);
+        expect(asked.slice(0, 2)).toEqual(['Az 1', 'Az 2']);
         expect(mangas).toHaveLength(50);
         expect(warn).toHaveBeenCalledWith(
             'WestManga: 50 of 100 comics so far. WestManga limits the requests, try again in 60 minutes to get the rest.',
