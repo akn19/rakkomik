@@ -22,7 +22,46 @@ export default class Mikoroku extends Connector {
         return [this.url, 'https://www.mikoroku.com'].includes(uri.origin);
     }
 
+    /**
+     * The list: the catalog of the website (/api/catalog/metadata, as the extension of Keiyoushi reads it), one request
+     * with the date of the last update of each series; without it, the earlier sources together.
+     */
     async _getMangas() {
+        try {
+            return await this._getMangasFromCatalog();
+        } catch (error) {
+            console.warn(
+                `${this.label}: the catalog failed (${error.message}), the earlier sources are asked.`,
+            );
+        }
+        return this._getMangasFromSources();
+    }
+
+    async _getMangasFromCatalog() {
+        const request = new Request(
+            new URL('/api/catalog/metadata', this.url),
+            this.requestOptions,
+        );
+        request.headers.set('accept', 'application/json');
+        const { manga } = await this.fetchJSON(request);
+        return manga
+            .filter(
+                (entry) =>
+                    entry &&
+                    entry.slug &&
+                    entry.title &&
+                    entry.isDraft !== true &&
+                    !this._isNovel(entry.type),
+            )
+            .map((entry) => ({
+                id: this._createMangaID(entry.slug),
+                title: String(entry.title).trim(),
+                // the order of the list by the last update (0 for a series that names none)
+                updated: Number(entry.updatedAt || entry.latestUpdate) || undefined,
+            }));
+    }
+
+    async _getMangasFromSources() {
         const [githubMangas, firestoreMangas, bloggerMangas, sdkMangas] = await Promise.allSettled([
             this._getMangasFromGitHub(),
             this._getMangasFromFirestore(),
@@ -156,46 +195,49 @@ export default class Mikoroku extends Connector {
         }
     }
 
+    /**
+     * The chapters as the website shows them: the chapters of Firestore, read through the website's own Firebase SDK
+     * (the REST API of Firestore answers 429), which are complete and hold the images, and the posts of the Blogger feed
+     * for the numbers that Firestore lacks. Measured on 2026-12-06: Firestore had 124 chapters of a series whose feed had
+     * 110 (from chapter 13 on), and the only chapter of another that the feed did not have at all.
+     */
     async _getChapters(manga) {
         const slug = this._getMangaSlug(manga.id);
+        let chapters = [];
         try {
-            const firestoreManga = await this._getFirestoreManga(slug);
-            if (firestoreManga) {
-                const chapters = await this._getChaptersFromFirestore(manga, slug, firestoreManga);
-                if (chapters.length) {
-                    return chapters;
-                }
-            }
-        } catch (error) {
-            console.warn(
-                `${this.label}: Firestore chapters failed, falling back to Blogger:`,
-                (error && error.message) || error,
-            );
-        }
-        // Fast Blogger lookup with the most likely titles first ...
-        const quick = await this._getBloggerQueryCandidates(manga, slug, false);
-        const quickChapters = await this._getBloggerChapters(manga, quick);
-        if (quickChapters.length) {
-            return quickChapters;
-        }
-        // ... then query Firestore through the website's own Firebase SDK.
-        // The SDK uses the streaming Listen transport which, unlike the REST
-        // endpoint above, is not throttled. It runs on top of a mikoroku.com
-        // page so the API key origin matches exactly like the official site.
-        try {
-            const sdkChapters = await this._getChaptersFromSDK(manga, slug);
-            if (sdkChapters.length) {
-                return sdkChapters;
-            }
+            chapters = await this._getChaptersFromSDK(manga, slug);
         } catch (error) {
             console.warn(`${this.label}: SDK chapters failed:`, (error && error.message) || error);
         }
-        // ... and finally try alternative spellings on the Blogger mirrors
+        const quick = await this._getBloggerQueryCandidates(manga, slug, false);
+        const blogger = await this._getBloggerChapters(manga, quick).catch(() => []);
+        if (chapters.length) {
+            const known = new Set(chapters.map((chapter) => this._chapterNumberOf(chapter)));
+            return [
+                ...chapters,
+                ...blogger.filter((chapter) => !known.has(this._chapterNumberOf(chapter))),
+            ].sort((a, b) => this._chapterNumberOf(b) - this._chapterNumberOf(a));
+        }
+        if (blogger.length) {
+            return blogger;
+        }
+        // alternative spellings on the Blogger feeds
         const extended = await this._getBloggerQueryCandidates(manga, slug, true);
         return this._getBloggerChapters(
             manga,
             extended.filter((title) => quick.indexOf(title) === -1),
         );
+    }
+
+    /**
+     * The number of a chapter of either source: its `num`, or the number in its title.
+     */
+    _chapterNumberOf(chapter) {
+        const data = JSON.parse(chapter.id);
+        const number = parseFloat(String(data.num ?? '').replace(',', '.'));
+        return Number.isFinite(number)
+            ? number
+            : this._getChapterNumber(String(data.title || chapter.title));
     }
 
     async _getChaptersFromFirestore(manga, slug, firestoreManga) {
