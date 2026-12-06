@@ -142,9 +142,10 @@ export default class Request {
     /**
      * Run the request in a hidden main-process window (FetchWindowManager).
      * The preferences must be serializable (no callbacks can cross the IPC
-     * boundary).
+     * boundary). `{ blacklist: false }` loads the page without the list of blocked addresses, as for `fetchUI`.
      */
     async fetchBrowser(request, preloadScript, runtimeScript, preferences, timeout) {
+        const { blacklist = true, ...options } = preferences || {};
         return window.hakuneko.fetch({
             url: request.url,
             loadOptions: this._extractRequestOptions(request),
@@ -152,8 +153,8 @@ export default class Request {
             runtimeScript: runtimeScript,
             domPreparationScript: this._domPreparationScript,
             scrapingCheckScript: this._scrapingCheckScript,
-            blacklist: Engine.Blacklist.patterns,
-            preferences: preferences || {},
+            blacklist: blacklist ? Engine.Blacklist.patterns : [],
+            preferences: options,
             timeout: timeout || 60000,
             interactiveAfter: this.interactiveAfter,
             interactiveTimeout: this.interactiveTimeout,

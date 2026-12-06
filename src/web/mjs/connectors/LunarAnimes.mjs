@@ -3,12 +3,14 @@ import Manga from '../engine/Manga.mjs';
 import { base64ToBytes } from '../engine/Crypto.mjs';
 
 /*
- * Lunar (https://lunarx.to) hands out the images of a chapter to its own reader only, and to an account that is logged in.
- * The page of the chapter is loaded in a window of the application, and the list of its images is read from the state of
- * the reader (React), as the extension of Keiyoushi (all/lunaranime: LunarAnime, lunar-reader.js) does. The page shows a
- * check of Cloudflare (Turnstile) that does not finish in a hidden window: when it stays, the page is loaded again in a
- * window that is shown, where it finishes, or where the visitor does it. Some images come with a veil: patches that cover
- * the banners burned into them, drawn over the image as the reader of the site does (VeilInterceptor).
+ * Lunar (https://lunarx.cz, earlier lunarx.to and lunaranime.ru) hands out the images of a chapter to its own reader only,
+ * and to an account that is logged in. The page of the chapter is loaded in a window of the application, and the list of
+ * its images is read from the state of the reader (React), as the extension of Keiyoushi (all/lunaranime: LunarAnime,
+ * lunar-reader.js) does. The page shows a check of Cloudflare (Turnstile) that does not finish in a hidden window: when it
+ * stays, the page is loaded again in a window that is shown, where it finishes, or where the visitor does it. Some images
+ * come with a veil: patches that cover the banners burned into them, drawn over the image as the reader of the site does
+ * (VeilInterceptor). The reader asks for the veil of a page when the page comes into sight, so the window shows the whole
+ * chapter small and goes down it, and the veils are the requests to the CDN that are no images.
  */
 
 // the pages between the pages (advertisements)
@@ -22,8 +24,14 @@ const READ_TIMEOUT = 60000;
 const CHECK_GRACE = 5000;
 const CHECK_TIMEOUT = 180000;
 const POLL_INTERVAL = 500;
+// a whole way down the chapter that brought no new veil, after the pages were there for this long, is the end
+const VEIL_SETTLE = 2000;
 // the loading of the page, on top of the time of the script
 const LOAD_MARGIN = 30000;
+// the requests that the page keeps in its timeline: the veils of a long chapter come after hundreds of others
+const TIMING_BUFFER = 10000;
+// the number of a page in the address of its image and of its veil
+const PAGE_NUMBER = /_page_(\d+)_/;
 
 const LOGIN_MESSAGE =
     'Lunar gives its chapters to an account that is logged in: log in with the login button of Lunar Animes in the list of the websites (the page opens in RakKomik), then download the chapter again.';
@@ -31,24 +39,37 @@ const LOGIN_MESSAGE =
 // ================================ Reader ================================
 
 /**
- * The script of keiyoushi (lunar-reader.js) that reads the state of the reader of the page, for a chapter: its images
- * (`{ pages: [{ url, veil }] }`), the price of a chapter that is unlocked with ad points (`{ price, balance }`), why the
- * site refuses it (`{ reason, message }`), or whether the page shows a check (`{ check, turnstile, area }`).
+ * The script of keiyoushi (lunar-reader.js) that reads the state of the reader of the page, for a chapter: the addresses
+ * of its images with the veils that the page asked for so far, after it went down the chapter by `step` screens
+ * (`{ pages, veils, bottom }`), the price of a chapter that is unlocked with ad points (`{ price, balance }`), why the
+ * site refuses it (`{ reason, message }`), or whether the page shows a check (`{ check, turnstile, area }`). It reads the
+ * values of the state only, no getters.
  */
-export const READER = String.raw`(function (slug, chapter, lang) {
+export const READER = String.raw`(function (slug, chapter, lang, cdnHost, step) {
     const SKIP = new Set(['return', 'child', 'sibling', 'alternate', '_owner', 'stateNode', 'ref']);
     const MAX_DEPTH = 5;
+    const ZOOM = '0.05';
 
-    function isThisChapter(value, withSlug) {
-        const fields = Object.values(value).map(String);
-        return fields.includes(chapter) && fields.includes(lang) && (!withSlug || fields.includes(slug));
+    function fields(value) {
+        const out = {};
+        for (const name of Object.getOwnPropertyNames(value)) {
+            const descriptor = Object.getOwnPropertyDescriptor(value, name);
+            if (descriptor && 'value' in descriptor) out[name] = descriptor.value;
+        }
+        return out;
     }
 
-    function isPageList(value) {
-        if (!Array.isArray(value.images) || value.images.length === 0) return false;
-        if (!value.images.every((image) => image && typeof image.url === 'string')) return false;
-        if (value.images.every((image) => image.url.includes('/api/cdn/p/'))) return false;
-        return isThisChapter(value, true);
+    function isThisChapter(value, withSlug) {
+        const values = Object.values(value).map(String);
+        return values.includes(chapter) && values.includes(lang) && (!withSlug || values.includes(slug));
+    }
+
+    function pageUrls(value) {
+        if (!Array.isArray(value.images) || value.images.length === 0) return null;
+        const urls = value.images.map((image) => (image && typeof image === 'object' ? fields(image).url : null));
+        if (!urls.every((url) => typeof url === 'string')) return null;
+        if (urls.every((url) => url.includes('/api/cdn/p/'))) return null;
+        return isThisChapter(value, true) ? urls : null;
     }
 
     function isPointsLock(value) {
@@ -63,41 +84,37 @@ export const READER = String.raw`(function (slug, chapter, lang) {
         const found = {};
         const seen = new Map();
 
-        function read(value, key) {
-            try {
-                return value[key];
-            } catch {
-                return undefined;
-            }
-        }
-
         function scan(value, depth) {
             if (!value || typeof value !== 'object' || depth > MAX_DEPTH || seen.get(value) <= depth) return;
             seen.set(value, depth);
+            let own;
             // the windows of other frames throw when they are touched
-            let keys;
             try {
-                if (value instanceof Node || value.$$typeof) return;
-                if (!Array.isArray(value)) {
-                    if (!found.pages && isPageList(value)) found.pages = value.images;
-                    if (!found.lock && isPointsLock(value)) found.lock = value;
-                    if (!found.denial && isDenial(value)) found.denial = value;
-                }
-                keys = Object.keys(value);
+                if (value instanceof Node) return;
+                own = fields(value);
+                if (own.$$typeof) return;
             } catch {
                 return;
             }
-            for (const key of keys) {
-                if (!SKIP.has(key)) scan(read(value, key), depth + 1);
+            if (!Array.isArray(value)) {
+                if (!found.pages) found.pages = pageUrls(own);
+                if (!found.lock && isPointsLock(own)) found.lock = own;
+                if (!found.denial && isDenial(own)) found.denial = own;
+            }
+            for (const [key, child] of Object.entries(own)) {
+                if (!SKIP.has(key)) scan(child, depth + 1);
             }
         }
 
         const fibers = [root];
         while (fibers.length && !found.pages) {
-            const fiber = fibers.pop();
+            const fiber = fields(fibers.pop());
             scan(fiber.memoizedProps, 0);
-            for (let hook = fiber.memoizedState; hook && typeof hook === 'object' && 'next' in hook; hook = hook.next) {
-                scan(hook.memoizedState, 0);
+            for (let hook = fiber.memoizedState; hook && typeof hook === 'object';) {
+                const own = fields(hook);
+                if (!('next' in own)) break;
+                scan(own.memoizedState, 0);
+                hook = own.next;
             }
             if (fiber.sibling) fibers.push(fiber.sibling);
             if (fiber.child) fibers.push(fiber.child);
@@ -105,14 +122,23 @@ export const READER = String.raw`(function (slug, chapter, lang) {
         return found;
     }
 
-    const key = Object.keys(document.body).find((name) => name.startsWith('__reactFiber$'));
+    const body = fields(document.body);
+    const key = Object.keys(body).find((name) => name.startsWith('__reactFiber$'));
     if (!key) return { check: false };
-    let root = document.body[key];
-    while (root.return) root = root.return;
+    let root = body[key];
+    for (let parent = fields(root).return; parent; parent = fields(parent).return) root = parent;
 
     const found = find(root);
     if (found.pages) {
-        return { pages: found.pages.map((image) => ({ url: image.url, veil: typeof image.veil === 'string' ? image.veil : null })) };
+        const page = document.documentElement;
+        page.style.zoom = ZOOM;
+        window.scrollTo({ top: step * window.innerHeight, behavior: 'instant' });
+        const bottom = step * window.innerHeight >= page.scrollHeight;
+        const veils = performance
+            .getEntriesByType('resource')
+            .filter((entry) => entry.initiatorType !== 'img' && new URL(entry.name).host === cdnHost)
+            .map((entry) => entry.name);
+        return { pages: found.pages, veils, bottom };
     }
     if (found.lock) return { price: found.lock.price, balance: found.lock.balance };
     if (found.denial) return { reason: found.denial.reason, message: found.denial.message };
@@ -130,28 +156,73 @@ export const READER = String.raw`(function (slug, chapter, lang) {
 })`;
 
 /**
- * The script of the window of a chapter: it reads the reader every half second until it has the images, a lock or a
- * refusal. It gives up on a check that stays longer than `grace` (0: never, the window is shown), and on the whole after
+ * The number of a page in the address of its image or of its veil (`..._page_<n>_...` in the last part of the path).
+ * @param {string} url
+ * @returns {number|null}
+ */
+export function pageNumberOf(url) {
+    try {
+        const match = PAGE_NUMBER.exec(new URL(url).pathname.split('/').pop());
+        return match ? Number(match[1]) : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The script of the window of a chapter: it reads the reader every half second until it has a lock or a refusal, or the
+ * images with the veil of every page. While veils are missing it goes down the chapter a screen at a time and starts over
+ * at the bottom; a way down that brought no new veil, once the pages were there for a moment, ends it with what there is.
+ * It gives up on a check that stays longer than `grace` (0: never, the window is shown), and on the whole after
  * `timeout`, with what it saw last (`timeout: true`).
  * @param {string} slug
  * @param {string} chapter
  * @param {string} lang
+ * @param {string} cdnHost the host of the CDN, which serves the veils
  * @param {{ timeout: number, grace: number }} limits [ms]
  * @returns {string}
  */
-export function readerScript(slug, chapter, lang, { timeout, grace }) {
+export function readerScript(slug, chapter, lang, cdnHost, { timeout, grace }) {
+    const args = [slug, chapter, lang, cdnHost].map((value) => JSON.stringify(value)).join(', ');
     return `new Promise((resolve) => {
         const read = ${READER};
+        const numberOf = (url) => {
+            try {
+                const match = ${PAGE_NUMBER}.exec(new URL(url).pathname.split('/').pop());
+                return match ? Number(match[1]) : null;
+            } catch {
+                return null;
+            }
+        };
         const started = Date.now();
         let checkSince = 0;
+        let step = 0;
+        let passVeils = -1;
+        let pagesSince = 0;
         const poll = () => {
             let state;
             try {
-                state = read(${JSON.stringify(slug)}, ${JSON.stringify(chapter)}, ${JSON.stringify(lang)});
+                state = read(${args}, step);
             } catch (error) {
                 state = { check: false };
             }
-            if (state.pages || state.price != null || state.reason) {
+            if (state.pages) {
+                // a page without a number (an advertisement between the pages) has no veil to wait for
+                const veiled = new Set(state.veils.map(numberOf));
+                if (state.pages.every((url) => numberOf(url) === null || veiled.has(numberOf(url)))) {
+                    resolve(state);
+                    return;
+                }
+                pagesSince = pagesSince || Date.now();
+                if (state.bottom && state.veils.length === passVeils && Date.now() - pagesSince >= ${VEIL_SETTLE}) {
+                    resolve(state);
+                    return;
+                }
+                if (state.bottom) {
+                    passVeils = state.veils.length;
+                }
+                step = state.bottom ? 0 : step + 1;
+            } else if (state.price != null || state.reason) {
                 resolve(state);
                 return;
             }
@@ -252,16 +323,24 @@ export default class LunarAnimes extends Connector {
         super.id = 'lunaranimes';
         super.label = 'Lunar Animes';
         this.tags = ['manga', 'manhwa', 'manhua', 'multi-lingual', 'aggregator'];
-        this.url = 'https://lunarx.to';
-        this.apiUrl = 'https://api.lunarx.to';
-        this.cdnUrl = 'https://vault.lunarx.to';
-        this.links = {
-            login: 'https://lunarx.to/login',
+        this.config = {
+            url: {
+                label: 'URL',
+                description: `This website changes its domain regularly (its API and CDN are api. and vault. of it).\nThis is the default URL which can also be manually set by the user.`,
+                input: 'text',
+                value: 'https://lunarx.cz',
+            },
         };
-        this.requestOptions.headers.set('x-referer', this.url + '/');
 
         // the chapters are read one after the other: one window of the site at a time
         this._turn = Promise.resolve();
+        // the storage of the site is cleared before the first chapter that is read (keiyoushi: once for its reader tab)
+        this._freshStorage = true;
+
+        // the API and the images want the website as referrer, which follows the setting
+        Engine.Settings.addEventListener('loaded', this._applyURL.bind(this));
+        Engine.Settings.addEventListener('saved', this._applyURL.bind(this));
+        this._applyURL();
         // keiyoushi: rateLimit(2) for the host of the API, rateLimit(4) for the CDN
         this._limits = {
             api: { perSecond: 2, starts: [], gate: Promise.resolve() },
@@ -269,8 +348,44 @@ export default class LunarAnimes extends Connector {
         };
     }
 
+    get url() {
+        // an origin, without a slash at the end
+        return this.config.url.value.trim().replace(/\/+$/, '');
+    }
+
+    set url(value) {
+        if (this.config && value) {
+            this.config.url.value = value;
+            Engine.Settings.save();
+        }
+    }
+
+    // the API and the CDN are hosts of the domain of the site
+    get apiUrl() {
+        const url = new URL(this.url);
+        return `${url.protocol}//api.${url.host}`;
+    }
+
+    get cdnUrl() {
+        const url = new URL(this.url);
+        return `${url.protocol}//vault.${url.host}`;
+    }
+
+    get links() {
+        return { login: this.url + '/login' };
+    }
+
+    _applyURL() {
+        this.requestOptions.headers.set('x-referer', this.url + '/');
+    }
+
     canHandleURI(uri) {
-        return /https?:\/\/(lunarx\.to|lunaranime\.ru)\/manga\/[^/]+/.test(uri.href);
+        // the links of the earlier domains as well
+        return (
+            (uri.origin === this.url ||
+                /^https?:\/\/(lunarx\.(cz|to)|lunaranime\.ru)$/.test(uri.origin)) &&
+            /^\/manga\/[^/]+/.test(uri.pathname)
+        );
     }
 
     /**
@@ -417,16 +532,24 @@ export default class LunarAnimes extends Connector {
 
     /**
      * The page of a chapter in a window, without the list of blocked addresses of the application: the page takes blocked
-     * advertisements for a blocking extension and closes the window.
+     * advertisements for a blocking extension and closes the window. Before the page starts, its timeline gets room for the
+     * requests of the veils, and before the first chapter the storage of the site is cleared (keiyoushi does that when it
+     * opens its reader).
      */
     async _reader(request, script, timeout, shown) {
+        const preload = [`performance.setResourceTimingBufferSize(${TIMING_BUFFER});`];
+        if (this._freshStorage) {
+            this._freshStorage = false;
+            preload.push("try { indexedDB.deleteDatabase('lunar-serenity'); } catch {}");
+        }
         try {
-            return await Engine.Request.fetchUI(
+            return await Engine.Request.fetchBrowser(
                 request,
+                preload.join('\n'),
                 script,
+                // the images, as in a browser: the reader asks for the veil of a page that it shows
+                { blacklist: false, images: true, ...(shown ? { show: true } : {}) },
                 timeout + LOAD_MARGIN,
-                shown,
-                shown ? { blacklist: false, show: true } : { blacklist: false },
             );
         } catch (error) {
             if (/was closed before/.test(String(error))) {
@@ -444,19 +567,23 @@ export default class LunarAnimes extends Connector {
      */
     async _readChapter(chapterUrl, slug, number, language) {
         const request = new Request(chapterUrl, this.requestOptions);
+        const cdnHost = new URL(this.cdnUrl).host;
         const state = await this._reader(
             request,
-            readerScript(slug, number, language, { timeout: READ_TIMEOUT, grace: CHECK_GRACE }),
+            readerScript(slug, number, language, cdnHost, {
+                timeout: READ_TIMEOUT,
+                grace: CHECK_GRACE,
+            }),
             READ_TIMEOUT,
             false,
         );
-        if (!state || !state.check) {
+        if (!state || !state.check || state.pages) {
             return state || {};
         }
         return (
             (await this._reader(
                 request,
-                readerScript(slug, number, language, { timeout: CHECK_TIMEOUT, grace: 0 }),
+                readerScript(slug, number, language, cdnHost, { timeout: CHECK_TIMEOUT, grace: 0 }),
                 CHECK_TIMEOUT,
                 true,
             )) || {}
@@ -493,19 +620,28 @@ export default class LunarAnimes extends Connector {
         }
 
         const cdnHost = new URL(this.cdnUrl).host;
-        return state.pages
-            .map(({ url, veil }) => ({ url: new URL(url, this.url).href, veil }))
-            .filter(({ url }) => !url.includes(INTERSTITIAL_PATH))
-            .map(({ url, veil }) => {
-                // the CDN wants the site as referrer, any other host the page of the chapter
-                const referer = new URL(url).host === cdnHost ? this.url + '/' : chapterUrl;
-                const payload = { url, referer };
-                if (veil) {
-                    // keiyoushi: relative to the image
-                    payload.veil = new URL(veil, url).href;
-                }
-                return this.createConnectorURI(payload);
-            });
+        // the veil of a page is the one with its number; the pages in the order of their numbers, when they all have one
+        const veils = new Map(
+            (state.veils || [])
+                .map((veil) => [pageNumberOf(veil), veil])
+                .filter(([number]) => number !== null),
+        );
+        const pages = state.pages
+            .map((url) => new URL(url, this.url).href)
+            .filter((url) => !url.includes(INTERSTITIAL_PATH));
+        if (pages.every((url) => pageNumberOf(url) !== null)) {
+            pages.sort((a, b) => pageNumberOf(a) - pageNumberOf(b));
+        }
+        return pages.map((url) => {
+            // the CDN wants the site as referrer, any other host the page of the chapter
+            const referer = new URL(url).host === cdnHost ? this.url + '/' : chapterUrl;
+            const payload = { url, referer };
+            const veil = veils.get(pageNumberOf(url));
+            if (veil) {
+                payload.veil = veil;
+            }
+            return this.createConnectorURI(payload);
+        });
     }
 
     /**

@@ -176,13 +176,15 @@ completed". The three times are properties of `Engine.Request` (`interactiveAfte
 
 **A check in the page that a connector reads.** Lunar hands out the images of a chapter to the reader of its own page
 only, and shows a Cloudflare Turnstile widget in that page. The connector loads the page of the chapter with
-`Engine.Request.fetchUI` and a script that reads the state of the reader. The widget does not finish in a hidden window,
-so when it stays, the connector loads the page again with the images on and `preferences.show`, which has
-`FetchWindowManager` show the window (`showInactive`: the focus stays where it is) while the script runs; there the
+`Engine.Request.fetchBrowser` and a script that reads the state of the reader; a preload script gives the timeline of
+the page room for the requests of the veils (and clears the storage of the site before the first chapter). The widget
+does not finish in a hidden window, so when it stays, the connector loads the page again with `preferences.show`, which
+has `FetchWindowManager` show the window (`showInactive`: the focus stays where it is) while the script runs; there the
 check finishes, or the visitor does it. The pages of that site take a window whose advertisements are blocked for a
 browser with a blocking extension and close it, so these jobs turn the list of blocked addresses off
-(`preferences.blacklist: false`). For the same reason the connector does not load the home page to get going
-(`_initializeConnector` does nothing).
+(`preferences.blacklist: false`, for `fetchUI` and `fetchBrowser`). For the same reason the connector does not load the
+home page to get going (`_initializeConnector` does nothing). Kaguya is read the same way: its reader solves a proof of
+work for the manifest of a chapter, which the connector reads from the cache of the reader in the window.
 
 ## Names that come from the engine
 

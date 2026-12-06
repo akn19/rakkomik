@@ -334,6 +334,17 @@ describe('fetchBrowser', () => {
         await request.fetchBrowser(new Request('https://site.test/page'));
         expect(job(bridge)).toMatchObject({ preferences: {}, timeout: 60000 });
     });
+
+    it('should block the addresses of the list, unless the job turns the list off', async () => {
+        const { request, bridge } = setup();
+        const page = new Request('https://site.test/page');
+        await request.fetchBrowser(page, 'preload', 'script', { images: true });
+        expect(job(bridge).blacklist).toEqual(BLACKLIST);
+        await request.fetchBrowser(page, 'preload', 'script', { blacklist: false, images: true });
+        expect(job(bridge, 1).blacklist).toEqual([]);
+        // the window is not given what is no preference of a window
+        expect(job(bridge, 1).preferences).toEqual({ images: true });
+    });
 });
 
 describe('fetchNovel', () => {

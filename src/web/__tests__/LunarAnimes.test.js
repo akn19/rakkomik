@@ -1,7 +1,8 @@
-// Lunar (lunarx.to): the list and the chapters from the API, the images of a chapter read from the state of the reader of
+// Lunar (lunarx.cz): the list and the chapters from the API, the images of a chapter read from the state of the reader of
 // its page (the script of the extension of Keiyoushi, all/lunaranime lunar-reader.js, run here against a page with a
-// tree of React fibers of its own), the window that is shown when the check of the site stays, the veils of the pages
-// and the vault, which answers 503 while it prepares a file. The shapes are the ones of the extension on 2026-11-26.
+// tree of React fibers and a timeline of requests of its own), the veils that the page asks for as it goes down the
+// chapter, the window that is shown when the check of the site stays, the veils of the pages and the vault, which answers
+// 503 while it prepares a file. The shapes are the ones of the extension on 2026-12-04.
 
 let Lunar = null;
 
@@ -20,10 +21,12 @@ afterEach(() => {
 
 /**
  * A page of the site as the reader script sees it: the fibers of React below the body (`props` and the states of the hooks
- * of a component of the reader) and the widgets of a check that are on the page. `set` changes what the page shows.
+ * of a component of the reader), the widgets of a check, the height of the chapter, and the requests of the page
+ * (`requests`: the ones with `at` come once the page went down that far). `set` changes what the page shows, `scrolls`
+ * keeps where the page went.
  */
 function createPage(view = {}) {
-    const page = { view };
+    const page = { view, top: 0, scrolls: [] };
     page.set = (next) => {
         page.view = next;
     };
@@ -47,34 +50,63 @@ function createPage(view = {}) {
             reader.return = root;
             return { __reactFiber$x1y2: reader };
         },
+        documentElement: {
+            style: {},
+            get scrollHeight() {
+                return page.view.height || 1200;
+            },
+        },
         querySelectorAll(selector) {
             const shown = page.view.widgets || [];
             return shown.some((name) => selector.includes(name)) ? [widget] : [];
         },
+    };
+    page.window = {
+        innerHeight: 600,
+        scrollTo: ({ top }) => {
+            page.top = top;
+            page.scrolls.push(top);
+        },
+    };
+    page.performance = {
+        getEntriesByType: (type) =>
+            type === 'resource'
+                ? (page.view.requests || [])
+                      .filter((request) => (request.at || 0) <= page.top)
+                      .map((request) => ({
+                          name: request.url,
+                          initiatorType: request.type || 'fetch',
+                      }))
+                : [],
     };
     return page;
 }
 
 const CHAPTER = { slug: 'the-cliff', chapter: '1', language: 'de' };
 
-const imagesOf = (urls, veils = []) => urls.map((url, index) => ({ url, veil: veils[index] }));
+const imagesOf = (urls) => urls.map((url) => ({ url }));
+
+const pageImage = (number) => `https://vault.lunarx.cz/cdn/the-cliff/1/c1_page_${number}_a9.webp`;
+const pageVeil = (number) => `https://vault.lunarx.cz/v/the-cliff/1/c1_page_${number}_veil.svg`;
 
 /**
  * The windows of the site: each runs the script of the connector on the next page of `pages`.
  */
 function stubEngine(pages) {
     const windows = [...pages];
-    const fetchUI = vi.fn(async (request, script) => {
+    const fetchBrowser = vi.fn(async (request, preload, script) => {
         const page = windows.shift();
         if (!page) {
             throw new Error('no window was expected');
         }
         vi.stubGlobal('document', page.document);
+        vi.stubGlobal('window', page.window);
+        vi.stubGlobal('performance', page.performance);
         return (0, eval)(script);
     });
     vi.stubGlobal('Node', class {});
-    globalThis.Engine = { Request: { fetchUI } };
-    return fetchUI;
+    globalThis.Engine = { ...globalThis.Engine, Request: { fetchBrowser } };
+    return fetchBrowser;
 }
 
 // ================================ the API and the vault ================================
@@ -90,7 +122,7 @@ function createSite({ mangas = [], busy = 0 } = {}) {
         const url = new URL(request.url);
         const path = url.pathname;
         site.log.push(`${request.method} ${url.host}${path}`);
-        if (url.host === 'vault.lunarx.to' || url.host === 'img.other.test') {
+        if (url.host === 'vault.lunarx.cz' || url.host === 'img.other.test') {
             if (path.includes('/veil/')) {
                 site.veilRequests.push(path);
                 return new Response(
@@ -101,7 +133,7 @@ function createSite({ mangas = [], busy = 0 } = {}) {
             }
             site.referers.push(request.headers.get('x-referer'));
             site.accepts.push(request.headers.get('accept'));
-            if (url.host === 'vault.lunarx.to' && site.busy > 0) {
+            if (url.host === 'vault.lunarx.cz' && site.busy > 0) {
                 site.busy--;
                 return new Response('preparing', { status: 503 });
             }
@@ -140,8 +172,17 @@ function createSite({ mangas = [], busy = 0 } = {}) {
 }
 
 function createConnector() {
+    const listeners = {};
+    globalThis.Engine = {
+        ...globalThis.Engine,
+        Settings: {
+            addEventListener: vi.fn((name, listener) => (listeners[name] = listener)),
+            save: vi.fn(),
+        },
+    };
     const connector = new Lunar.default();
     connector.wait = vi.fn(async () => undefined);
+    connector.listeners = listeners;
     return connector;
 }
 
@@ -153,33 +194,52 @@ const payloadOf = (uri) =>
     JSON.parse(Buffer.from(new URL(uri).searchParams.get('payload'), 'base64').toString());
 
 describe('LunarAnimes', () => {
-    it('should be the connector of the site, which takes its pages and no others', () => {
+    it('should be the connector of the site, which takes its pages and the ones of its earlier domains', () => {
         const connector = createConnector();
         expect(connector.id).toBe('lunaranimes');
-        expect(connector.url).toBe('https://lunarx.to');
-        expect(connector.links.login).toBe('https://lunarx.to/login');
+        expect(connector.url).toBe('https://lunarx.cz');
+        expect([connector.apiUrl, connector.cdnUrl]).toEqual([
+            'https://api.lunarx.cz',
+            'https://vault.lunarx.cz',
+        ]);
+        expect(connector.links.login).toBe('https://lunarx.cz/login');
         for (const href of [
+            'https://lunarx.cz/manga/the-cliff',
+            'https://lunarx.cz/manga/the-cliff/3?lang=en',
             'https://lunarx.to/manga/the-cliff',
-            'https://lunarx.to/manga/the-cliff/3?lang=en',
             'https://lunaranime.ru/manga/x',
         ]) {
             expect(connector.canHandleURI(new URL(href))).toBe(true);
         }
         for (const href of [
-            'https://lunarx.to/',
-            'https://lunarx.to/novel/x',
+            'https://lunarx.cz/',
+            'https://lunarx.cz/novel/x',
             'https://example.org/manga/x',
         ]) {
             expect(connector.canHandleURI(new URL(href))).toBe(false);
         }
     });
 
+    it('should follow the domain of the settings, with its API and its CDN', async () => {
+        const site = createSite({ mangas: [{ slug: 'a', title: 'A' }] });
+        const connector = createConnector();
+        connector.config.url.value = 'https://lunar.example/ ';
+        connector.listeners.saved();
+
+        await connector._getMangas();
+
+        expect(site.log).toEqual(['GET api.lunar.example/api/manga/search']);
+        expect(fetch.mock.calls[0][0].headers.get('x-referer')).toBe('https://lunar.example/');
+        expect(connector.cdnUrl).toBe('https://vault.lunar.example');
+        expect(connector.canHandleURI(new URL('https://lunar.example/manga/a'))).toBe(true);
+    });
+
     it('should not open the page of the site in a window to get going: the page closes such a window', async () => {
-        const fetchUI = stubEngine([]);
+        const fetchBrowser = stubEngine([]);
         const connector = createConnector();
         await connector.initialize();
         expect(connector.initialized).toBe(true);
-        expect(fetchUI).not.toHaveBeenCalled();
+        expect(fetchBrowser).not.toHaveBeenCalled();
     });
 
     describe('the mangas', () => {
@@ -196,15 +256,15 @@ describe('LunarAnimes', () => {
             expect(list[0]).toEqual({ id: 'manga-0', title: 'Manga 0' });
             expect(list[64]).toEqual({ id: 'manga-64', title: 'Manga 64' });
             expect(site.log).toEqual([
-                'GET api.lunarx.to/api/manga/search',
-                'GET api.lunarx.to/api/manga/search',
-                'GET api.lunarx.to/api/manga/search',
+                'GET api.lunarx.cz/api/manga/search',
+                'GET api.lunarx.cz/api/manga/search',
+                'GET api.lunarx.cz/api/manga/search',
             ]);
             const request = fetch.mock.calls[0][0];
             expect(request.url).toBe(
-                'https://api.lunarx.to/api/manga/search?page=1&limit=30&sort=relevance',
+                'https://api.lunarx.cz/api/manga/search?page=1&limit=30&sort=relevance',
             );
-            expect(request.headers.get('x-referer')).toBe('https://lunarx.to/');
+            expect(request.headers.get('x-referer')).toBe('https://lunarx.cz/');
         });
 
         it('should count the requests of the update of the list', async () => {
@@ -221,7 +281,7 @@ describe('LunarAnimes', () => {
                 vi.fn(async () => new Response('', { status: 500, statusText: 'Server Error' })),
             );
             await expect(createConnector()._getMangas()).rejects.toThrow(
-                'Failed to receive content from "https://api.lunarx.to/api/manga/search?page=1&limit=30&sort=relevance" (status: 500) - Server Error',
+                'Failed to receive content from "https://api.lunarx.cz/api/manga/search?page=1&limit=30&sort=relevance" (status: 500) - Server Error',
             );
         });
 
@@ -231,8 +291,8 @@ describe('LunarAnimes', () => {
             // a manga that is made looks at the titles on the device, and tells the document: there are none here
             connector.existingMangas = undefined;
             for (const href of [
-                'https://lunarx.to/manga/manga-7',
-                'https://lunarx.to/manga/manga-7/12?lang=de',
+                'https://lunarx.cz/manga/manga-7',
+                'https://lunarx.cz/manga/manga-7/12?lang=de',
             ]) {
                 const manga = await connector._getMangaFromURI(new URL(href));
                 expect([manga.id, manga.title]).toEqual(['manga-7', 'Manga 7']);
@@ -244,7 +304,7 @@ describe('LunarAnimes', () => {
             const connector = createConnector();
             connector.existingMangas = undefined;
             const manga = await connector._getMangaFromURI(
-                new URL('https://lunarx.to/manga/unknown-one'),
+                new URL('https://lunarx.cz/manga/unknown-one'),
             );
             expect([manga.id, manga.title]).toEqual(['unknown-one', 'unknown-one']);
         });
@@ -319,39 +379,77 @@ describe('LunarAnimes', () => {
     });
 
     describe('the pages of a chapter', () => {
-        const IMAGES = [
-            'https://vault.lunarx.to/cdn/the-cliff/1/1.png',
-            'https://api.lunarx.to/api/manga/pg/ad-1',
-            'https://vault.lunarx.to/cdn/the-cliff/1/2.png',
-        ];
-
-        it('should read the images from the reader of the page of the chapter, in a hidden window that blocks nothing', async () => {
-            const fetchUI = stubEngine([
+        it('should read the images from the reader of the page of the chapter, each with its veil, in a hidden window that blocks nothing', async () => {
+            const fetchBrowser = stubEngine([
                 createPage({
-                    props: { ...CHAPTER, images: imagesOf(IMAGES, [null, null, '../veil/2.svg']) },
+                    props: {
+                        ...CHAPTER,
+                        images: imagesOf([
+                            pageImage(2),
+                            'https://api.lunarx.cz/api/manga/pg/ad-1',
+                            pageImage(1),
+                        ]),
+                    },
+                    requests: [
+                        { url: pageImage(1), type: 'img' },
+                        { url: pageVeil(1) },
+                        { url: pageVeil(2) },
+                        { url: 'https://other.test/x_page_1_.svg' },
+                    ],
                 }),
             ]);
             const uris = await createConnector()._getPages(chapterOf('the-cliff', '1', 'de'));
 
-            // the page between the pages is left out, a veil is relative to its image
+            // in the order of their numbers, without the page between the pages
             expect(uris.map(payloadOf)).toEqual([
-                {
-                    url: 'https://vault.lunarx.to/cdn/the-cliff/1/1.png',
-                    referer: 'https://lunarx.to/',
-                },
-                {
-                    url: 'https://vault.lunarx.to/cdn/the-cliff/1/2.png',
-                    referer: 'https://lunarx.to/',
-                    veil: 'https://vault.lunarx.to/cdn/the-cliff/veil/2.svg',
-                },
+                { url: pageImage(1), referer: 'https://lunarx.cz/', veil: pageVeil(1) },
+                { url: pageImage(2), referer: 'https://lunarx.cz/', veil: pageVeil(2) },
             ]);
-            expect(fetchUI).toHaveBeenCalledTimes(1);
-            const [request, , timeout, images, preferences] = fetchUI.mock.calls[0];
-            expect(request.url).toBe('https://lunarx.to/manga/the-cliff/1?lang=de');
+            expect(fetchBrowser).toHaveBeenCalledTimes(1);
+            const [request, preload, , preferences, timeout] = fetchBrowser.mock.calls[0];
+            expect(request.url).toBe('https://lunarx.cz/manga/the-cliff/1?lang=de');
             expect(timeout).toBe(90000);
-            expect(images).toBe(false);
             // the page takes blocked advertisements for a blocking extension and closes the window
-            expect(preferences).toEqual({ blacklist: false });
+            expect(preferences).toEqual({ blacklist: false, images: true });
+            expect(preload).toContain('performance.setResourceTimingBufferSize(10000);');
+            expect(preload).toContain("indexedDB.deleteDatabase('lunar-serenity')");
+        });
+
+        it('should clear the storage of the site before the first chapter only', async () => {
+            const page = () =>
+                createPage({
+                    props: { ...CHAPTER, images: imagesOf([pageImage(1)]) },
+                    requests: [{ url: pageVeil(1) }],
+                });
+            const fetchBrowser = stubEngine([page(), page()]);
+            const connector = createConnector();
+            await connector._getPages(chapterOf('the-cliff', '1', 'de'));
+            await connector._getPages(chapterOf('the-cliff', '1', 'de'));
+            expect(fetchBrowser.mock.calls[0][1]).toContain('lunar-serenity');
+            expect(fetchBrowser.mock.calls[1][1]).not.toContain('lunar-serenity');
+            expect(fetchBrowser.mock.calls[1][1]).toContain('setResourceTimingBufferSize');
+        });
+
+        it('should go down the chapter for the veils, and end with a way down that brought no new one', async () => {
+            vi.useFakeTimers();
+            const page = createPage({
+                props: { ...CHAPTER, images: imagesOf([pageImage(1), pageImage(2), pageImage(3)]) },
+                height: 1500,
+                // page 2 has no veil, the veil of page 3 comes when the page is far enough down
+                requests: [{ url: pageVeil(1) }, { url: pageVeil(3), at: 1200 }],
+            });
+            stubEngine([page]);
+            const pages = createConnector()._getPages(chapterOf('the-cliff', '1', 'de'));
+            await vi.advanceTimersByTimeAsync(5000);
+
+            expect((await pages).map((uri) => payloadOf(uri).veil)).toEqual([
+                pageVeil(1),
+                undefined,
+                pageVeil(3),
+            ]);
+            // the page is shown small and goes down a screen at a time, and down again from the top
+            expect(page.document.documentElement.style.zoom).toBe('0.05');
+            expect(page.scrolls.slice(0, 8)).toEqual([0, 600, 1200, 1800, 0, 600, 1200, 1800]);
         });
 
         it('should take the list of this chapter, and no list of made-up images or of another chapter', async () => {
@@ -360,7 +458,7 @@ describe('LunarAnimes', () => {
                     hooks: [
                         {
                             ...CHAPTER,
-                            images: imagesOf(['https://api.lunarx.to/api/cdn/p/fake1.png']),
+                            images: imagesOf(['https://api.lunarx.cz/api/cdn/p/fake1.png']),
                         },
                         { ...CHAPTER, chapter: '2', images: imagesOf(['https://x.test/2.png']) },
                         {
@@ -378,29 +476,40 @@ describe('LunarAnimes', () => {
             ]);
         });
 
+        it('should read the values of the state only, and never call a getter', async () => {
+            const getter = vi.fn(() => 'https://x.test/trap.png');
+            const trap = {};
+            Object.defineProperty(trap, 'url', { get: getter, enumerable: true });
+            vi.useFakeTimers();
+            stubEngine([createPage({ props: { ...CHAPTER, images: [trap] } })]);
+            const pages = createConnector()._getPages(chapterOf('the-cliff', '1', 'de'));
+            const failure = expect(pages).rejects.toThrow('The chapter did not load on Lunar');
+            await vi.advanceTimersByTimeAsync(61000);
+            await failure;
+            expect(getter).not.toHaveBeenCalled();
+        });
+
         it('should keep the referrer of the page of the chapter for an image that is not on the CDN of the site', async () => {
             stubEngine([
                 createPage({
                     props: {
                         ...CHAPTER,
-                        images: imagesOf([
-                            'https://img.other.test/a.png',
-                            'https://vault.lunarx.to/cdn/b.png',
-                        ]),
+                        images: imagesOf(['https://img.other.test/a_page_1_.png', pageImage(2)]),
                     },
+                    requests: [{ url: pageVeil(1) }, { url: pageVeil(2) }],
                 }),
             ]);
             const uris = await createConnector()._getPages(chapterOf('the-cliff', '1', 'de'));
             expect(uris.map((uri) => payloadOf(uri).referer)).toEqual([
-                'https://lunarx.to/manga/the-cliff/1?lang=de',
-                'https://lunarx.to/',
+                'https://lunarx.cz/manga/the-cliff/1?lang=de',
+                'https://lunarx.cz/',
             ]);
         });
 
         it('should wait for the reader to get the images', async () => {
             vi.useFakeTimers();
             const page = createPage({ props: { className: 'loading' } });
-            const fetchUI = stubEngine([page]);
+            const fetchBrowser = stubEngine([page]);
             setTimeout(
                 () =>
                     page.set({ props: { ...CHAPTER, images: imagesOf(['https://x.test/1.png']) } }),
@@ -409,13 +518,13 @@ describe('LunarAnimes', () => {
             const pages = createConnector()._getPages(chapterOf('the-cliff', '1', 'de'));
             await vi.advanceTimersByTimeAsync(3500);
             expect(await pages).toHaveLength(1);
-            expect(fetchUI).toHaveBeenCalledTimes(1);
+            expect(fetchBrowser).toHaveBeenCalledTimes(1);
         });
 
         it('should leave the window hidden for a check that the page finishes by itself in a moment', async () => {
             vi.useFakeTimers();
             const page = createPage({ widgets: ['cf-turnstile-response'] });
-            const fetchUI = stubEngine([page]);
+            const fetchBrowser = stubEngine([page]);
             setTimeout(
                 () =>
                     page.set({ props: { ...CHAPTER, images: imagesOf(['https://x.test/1.png']) } }),
@@ -424,13 +533,16 @@ describe('LunarAnimes', () => {
             const pages = createConnector()._getPages(chapterOf('the-cliff', '1', 'de'));
             await vi.advanceTimersByTimeAsync(4500);
             expect(await pages).toHaveLength(1);
-            expect(fetchUI).toHaveBeenCalledTimes(1);
+            expect(fetchBrowser).toHaveBeenCalledTimes(1);
         });
 
-        it('should load the page again in a window that is shown, with images, when the check stays', async () => {
+        it('should load the page again in a window that is shown when the check stays', async () => {
             vi.useFakeTimers();
             const shown = createPage({ widgets: ['cf-turnstile-response'] });
-            const fetchUI = stubEngine([createPage({ widgets: ['cf-turnstile-response'] }), shown]);
+            const fetchBrowser = stubEngine([
+                createPage({ widgets: ['cf-turnstile-response'] }),
+                shown,
+            ]);
             // the visitor does the check in the window that is shown
             setTimeout(
                 () =>
@@ -441,14 +553,13 @@ describe('LunarAnimes', () => {
             );
             const pages = createConnector()._getPages(chapterOf('the-cliff', '1', 'de'));
             await vi.advanceTimersByTimeAsync(5000);
-            expect(fetchUI).toHaveBeenCalledTimes(2);
+            expect(fetchBrowser).toHaveBeenCalledTimes(2);
             await vi.advanceTimersByTimeAsync(20000);
             expect(await pages).toHaveLength(1);
-            const [request, , timeout, images, preferences] = fetchUI.mock.calls[1];
-            expect(request.url).toBe('https://lunarx.to/manga/the-cliff/1?lang=de');
+            const [request, , , preferences, timeout] = fetchBrowser.mock.calls[1];
+            expect(request.url).toBe('https://lunarx.cz/manga/the-cliff/1?lang=de');
             expect(timeout).toBe(210000);
-            expect(images).toBe(true);
-            expect(preferences).toEqual({ blacklist: false, show: true });
+            expect(preferences).toEqual({ blacklist: false, images: true, show: true });
         });
 
         it.each([
@@ -456,14 +567,18 @@ describe('LunarAnimes', () => {
             ['a widget of hCaptcha', ['h-captcha-response']],
         ])('should show the window for %s as well', async (_, widgets) => {
             vi.useFakeTimers();
-            const fetchUI = stubEngine([
+            const fetchBrowser = stubEngine([
                 createPage({ widgets }),
                 createPage({ props: { ...CHAPTER, images: imagesOf(['https://x.test/1.png']) } }),
             ]);
             const pages = createConnector()._getPages(chapterOf('the-cliff', '1', 'de'));
             await vi.advanceTimersByTimeAsync(5500);
             expect(await pages).toHaveLength(1);
-            expect(fetchUI.mock.calls[1][4]).toEqual({ blacklist: false, show: true });
+            expect(fetchBrowser.mock.calls[1][3]).toEqual({
+                blacklist: false,
+                images: true,
+                show: true,
+            });
         });
 
         it('should say that the check was not done when it stays in the window that is shown', async () => {
@@ -482,12 +597,12 @@ describe('LunarAnimes', () => {
 
         it('should say that the chapter did not load when the reader shows nothing in a minute', async () => {
             vi.useFakeTimers();
-            const fetchUI = stubEngine([createPage({ react: false })]);
+            const fetchBrowser = stubEngine([createPage({ react: false })]);
             const pages = createConnector()._getPages(chapterOf('the-cliff', '1', 'de'));
             const failure = expect(pages).rejects.toThrow('The chapter did not load on Lunar');
-            await vi.advanceTimersByTimeAsync(60000);
+            await vi.advanceTimersByTimeAsync(61000);
             await failure;
-            expect(fetchUI).toHaveBeenCalledTimes(1);
+            expect(fetchBrowser).toHaveBeenCalledTimes(1);
         });
 
         it('should say that a chapter is unlocked with ad points, with its price and the balance', async () => {
@@ -514,10 +629,10 @@ describe('LunarAnimes', () => {
         });
 
         it('should say what to do when the window is closed before the chapter was read', async () => {
-            const fetchUI = stubEngine([]);
-            fetchUI.mockRejectedValueOnce(
+            const fetchBrowser = stubEngine([]);
+            fetchBrowser.mockRejectedValueOnce(
                 new Error(
-                    'The window for "https://lunarx.to/manga/the-cliff/1?lang=de" was closed before the page finished loading!',
+                    'The window for "https://lunarx.cz/manga/the-cliff/1?lang=de" was closed before the page finished loading!',
                 ),
             );
             await expect(
@@ -527,9 +642,9 @@ describe('LunarAnimes', () => {
 
         it('should read one chapter after the other, also after a chapter that failed', async () => {
             const order = [];
-            const fetchUI = stubEngine([]);
+            const fetchBrowser = stubEngine([]);
             let release;
-            fetchUI
+            fetchBrowser
                 .mockImplementationOnce(async (request) => {
                     order.push(`open ${request.url}`);
                     await new Promise((resolve) => {
@@ -540,35 +655,45 @@ describe('LunarAnimes', () => {
                 })
                 .mockImplementationOnce(async (request) => {
                     order.push(`open ${request.url}`);
-                    return { pages: [{ url: 'https://x.test/1.png', veil: null }] };
+                    return { pages: ['https://x.test/1.png'], veils: [] };
                 });
             const connector = createConnector();
             const first = connector._getPages(chapterOf('a', '1'));
             const second = connector._getPages(chapterOf('b', '2'));
             await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-            expect(order).toEqual(['open https://lunarx.to/manga/a/1?lang=en']);
+            expect(order).toEqual(['open https://lunarx.cz/manga/a/1?lang=en']);
             release();
             await expect(first).rejects.toThrow('first failed');
             expect(await second).toHaveLength(1);
             expect(order).toEqual([
-                'open https://lunarx.to/manga/a/1?lang=en',
+                'open https://lunarx.cz/manga/a/1?lang=en',
                 'close first',
-                'open https://lunarx.to/manga/b/2?lang=en',
+                'open https://lunarx.cz/manga/b/2?lang=en',
             ]);
         });
 
         it('should not do anything for a chapter that is locked', async () => {
-            const fetchUI = stubEngine([]);
+            const fetchBrowser = stubEngine([]);
             await expect(
                 createConnector()._getPages(chapterOf('the-cliff', '1', 'en', true)),
             ).rejects.toThrow('Chapter is password-protected and cannot be downloaded.');
-            expect(fetchUI).not.toHaveBeenCalled();
+            expect(fetchBrowser).not.toHaveBeenCalled();
         });
 
-        it('should give the reader script the chapter as a text, whatever it holds', () => {
-            const script = Lunar.readerScript('a"b', '1.00', 'en', { timeout: 1, grace: 2 });
-            expect(script).toContain('read("a\\"b", "1.00", "en")');
+        it('should give the reader script the chapter and the host of the CDN as texts, whatever they hold', () => {
+            const script = Lunar.readerScript('a"b', '1.00', 'en', 'vault.lunarx.cz', {
+                timeout: 1,
+                grace: 2,
+            });
+            expect(script).toContain('read("a\\"b", "1.00", "en", "vault.lunarx.cz", step)');
             expect(script).toContain(Lunar.READER);
+        });
+
+        it('should read the number of a page from the address of its image or of its veil', () => {
+            expect(Lunar.pageNumberOf(pageImage(12))).toBe(12);
+            expect(Lunar.pageNumberOf('https://x.test/a/b_page_3_/c.png')).toBeNull();
+            expect(Lunar.pageNumberOf('https://x.test/ad.png')).toBeNull();
+            expect(Lunar.pageNumberOf('not an address')).toBeNull();
         });
     });
 
@@ -577,12 +702,12 @@ describe('LunarAnimes', () => {
             const site = createSite();
             const connector = createConnector();
             const image = await connector._handleConnectorURI({
-                url: 'https://vault.lunarx.to/cdn/a/1.png',
-                referer: 'https://lunarx.to/',
+                url: 'https://vault.lunarx.cz/cdn/a/1.png',
+                referer: 'https://lunarx.cz/',
             });
             expect(image.mimeType).toBe('image/png');
             expect(Array.from(image.data)).toEqual([137, 80, 78, 71, 1]);
-            expect(site.referers).toEqual(['https://lunarx.to/']);
+            expect(site.referers).toEqual(['https://lunarx.cz/']);
             expect(site.accepts).toEqual([
                 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
             ]);
@@ -592,11 +717,11 @@ describe('LunarAnimes', () => {
             createSite();
             await expect(
                 createConnector()._handleConnectorURI({
-                    url: 'https://vault.lunarx.to/cdn/missing.png',
-                    referer: 'https://lunarx.to/',
+                    url: 'https://vault.lunarx.cz/cdn/missing.png',
+                    referer: 'https://lunarx.cz/',
                 }),
             ).rejects.toThrow(
-                'Failed to receive content from "https://vault.lunarx.to/cdn/missing.png" (status: 404) - Not Found',
+                'Failed to receive content from "https://vault.lunarx.cz/cdn/missing.png" (status: 404) - Not Found',
             );
         });
 
@@ -606,16 +731,16 @@ describe('LunarAnimes', () => {
             createSite();
             const connector = createConnector();
             const get = (url) =>
-                connector._handleConnectorURI({ url, referer: 'https://lunarx.to/' });
+                connector._handleConnectorURI({ url, referer: 'https://lunarx.cz/' });
             for (const name of ['a', 'b', 'c', 'd', 'e']) {
                 await get(`https://img.other.test/${name}.png`);
             }
             expect(connector.wait).not.toHaveBeenCalled();
             for (const number of [1, 2, 3, 4]) {
-                await get(`https://vault.lunarx.to/cdn/${number}.png`);
+                await get(`https://vault.lunarx.cz/cdn/${number}.png`);
             }
             expect(connector.wait).not.toHaveBeenCalled();
-            await get('https://vault.lunarx.to/cdn/5.png');
+            await get('https://vault.lunarx.cz/cdn/5.png');
             expect(connector.wait).toHaveBeenCalledTimes(1);
             expect(connector.wait).toHaveBeenCalledWith(1000);
         });
@@ -624,8 +749,8 @@ describe('LunarAnimes', () => {
             createSite({ busy: 2 });
             const connector = createConnector();
             const image = await connector._handleConnectorURI({
-                url: 'https://vault.lunarx.to/cdn/a/1.png',
-                referer: 'https://lunarx.to/',
+                url: 'https://vault.lunarx.cz/cdn/a/1.png',
+                referer: 'https://lunarx.cz/',
             });
             expect(Array.from(image.data)).toEqual([137, 80, 78, 71, 1]);
             expect(connector.wait.mock.calls).toEqual([[600], [1200]]);
@@ -636,8 +761,8 @@ describe('LunarAnimes', () => {
             const connector = createConnector();
             await expect(
                 connector._handleConnectorURI({
-                    url: 'https://vault.lunarx.to/cdn/a/1.png',
-                    referer: 'https://lunarx.to/',
+                    url: 'https://vault.lunarx.cz/cdn/a/1.png',
+                    referer: 'https://lunarx.cz/',
                 }),
             ).rejects.toThrow('(status: 503)');
             expect(connector.wait).toHaveBeenCalledTimes(4);
@@ -672,9 +797,9 @@ describe('LunarAnimes', () => {
                 },
             );
             const image = await createConnector()._handleConnectorURI({
-                url: 'https://vault.lunarx.to/cdn/a/2.png',
-                referer: 'https://lunarx.to/',
-                veil: 'https://vault.lunarx.to/cdn/veil/2.svg',
+                url: 'https://vault.lunarx.cz/cdn/a/2.png',
+                referer: 'https://lunarx.cz/',
+                veil: 'https://vault.lunarx.cz/cdn/veil/2.svg',
             });
             expect(site.veilRequests).toEqual(['/cdn/veil/2.svg']);
             expect(image.mimeType).toBe('image/jpeg');
