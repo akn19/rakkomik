@@ -1,5 +1,6 @@
-// Voratoon: the domain of the website is a setting, and the API is a proxy on that domain (/api/proxy), as the extension
-// of Keiyoushi (id/voratoon) has it since 2026-10-23. The proxy answers 403 until the home page has set its cookie.
+// Voratoon: the domain of the website is a setting, and the data come from the flight answers of the pages of the website
+// (the header `RSC: 1`), as the extension of Keiyoushi (id/voratoon) has it since 2026-11-14. The answers here have the
+// shape that the website gave on 2026-12-06: a row of a module, a text row and the props of the page.
 
 let Voratoon = null;
 
@@ -13,31 +14,40 @@ afterEach(() => {
     delete globalThis.Engine;
 });
 
-const json = (data, status = 200) =>
-    new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+/**
+ * A flight answer of React around `props`: a module row, a text row whose length counts bytes (with a newline in it), a
+ * hint and the props of the page in a JSON row.
+ */
+function flight(props) {
+    const text = 'a – b\nc';
+    return [
+        '1:I[57121,[],"LoadingBoundaryProvider"]\n',
+        `2:T${Buffer.byteLength(text).toString(16)},${text}`,
+        ':HL["/_next/static/css/a.css","style"]\n',
+        `3:${JSON.stringify(['$', 'div', null, { children: ['$', '$L1', null, props] }])}\n`,
+    ].join('');
+}
 
 /**
- * The website: its home page sets the cookie of the proxy, the proxy answers `routes` once the cookie is there.
+ * The website: `routes` answers the path of a request with its query, every request is kept with its headers.
  */
 function createSite(routes = {}) {
-    const site = { cookie: false, requests: [] };
+    const requests = [];
     vi.stubGlobal(
         'fetch',
         vi.fn(async (request) => {
             const url = new URL(request.url);
-            site.requests.push({ url: request.url, headers: request.headers });
-            if (url.pathname === '/') {
-                site.cookie = true;
-                return new Response('<html></html>', { headers: { 'content-type': 'text/html' } });
-            }
-            if (!site.cookie) {
-                return json({ message: 'Forbidden' }, 403);
-            }
+            requests.push({ url: request.url, headers: request.headers });
             const route = routes[url.pathname + url.search];
-            return route ? json(route) : json({ message: 'Not found' }, 404);
+            if (!route) {
+                return new Response('Not found', { status: 404, statusText: 'Not Found' });
+            }
+            return typeof route === 'function'
+                ? route()
+                : new Response(flight(route), { headers: { 'content-type': 'text/x-component' } });
         }),
     );
-    return site;
+    return requests;
 }
 
 function createConnector() {
@@ -47,54 +57,52 @@ function createConnector() {
             addEventListener: vi.fn((name, listener) => (listeners[name] = listener)),
             save: vi.fn(),
         },
+        Request: { fetchUI: vi.fn() },
+        Storage: { sanatizePath: (title) => title },
     };
+    // a new manga tells the page about its status
+    vi.stubGlobal('document', { dispatchEvent: vi.fn() });
+    vi.stubGlobal('EventListener', { onMangaStatusChanged: 'onMangaStatusChanged' });
     const connector = new Voratoon.default();
     connector.wait = vi.fn(async () => undefined);
     return { connector, listeners };
 }
 
-const series = (slug, title) => ({ id: 1, data: { slug, title } });
+const seriesOf = (id, slug, title, updatedAt) => ({ id, updatedAt, data: { slug, title } });
+
+const payloadOf = (uri) =>
+    JSON.parse(Buffer.from(new URL(uri).searchParams.get('payload'), 'base64').toString());
+
+const SERIES = {
+    series: [seriesOf(7488, 'swordmasters-youngest-son', ' Swordmaster’s Youngest Son ')],
+    chapters: [
+        { id: 3, data: { index: 224, title: null } },
+        { id: 2, chapterIndex: 223.5, data: { title: ' Special ' } },
+        { id: 1, data: { index: 1.0, title: '' } },
+    ],
+    isAuthenticated: false,
+};
 
 describe('Voratoon', () => {
-    it('should get the cookie of the proxy from the home page when the proxy refuses, and ask again', async () => {
-        const site = createSite({
-            '/api/proxy/series/solo-leveling': { data: series('solo-leveling', ' Solo Leveling ') },
-        });
-        const { connector } = createConnector();
-
-        const data = await connector.fetchAPI('series/solo-leveling');
-
-        expect(data.data.data.title).toBe(' Solo Leveling ');
-        expect(site.requests.map(({ url }) => url)).toEqual([
-            'https://voratoon.co/api/proxy/series/solo-leveling',
-            'https://voratoon.co/',
-            'https://voratoon.co/api/proxy/series/solo-leveling',
-        ]);
-        const { headers } = site.requests[2];
-        expect(headers.get('accept')).toBe('application/json');
-        expect(headers.get('x-sec-fetch-site')).toBe('same-origin');
-        expect(headers.get('x-referer')).toBe('https://voratoon.co/');
-        expect(headers.get('x-origin')).toBe('https://voratoon.co');
+    it('should read the values of the rows of a flight answer, a text row by the bytes of its length', () => {
+        const values = Voratoon.flightValues(flight({ a: 1 }));
+        expect(values).toEqual([['$', 'div', null, { children: ['$', '$L1', null, { a: 1 }] }]]);
+        expect(Voratoon.findInFlight(flight({ a: 1, b: [{ c: 2 }] }), ['c'])).toEqual({ c: 2 });
+        expect(Voratoon.findInFlight(flight({ a: 1 }), ['z'])).toBeUndefined();
     });
 
-    it('should ask the home page once only, and report a proxy that still refuses', async () => {
-        const site = createSite();
-        site.cookie = true;
-        const { connector } = createConnector();
-
-        await expect(connector.fetchAPI('series/missing')).rejects.toThrow(/status: 404/);
-        expect(site.requests).toHaveLength(1);
-    });
-
-    it('should take the pages of the list until the last one, with a pause between them', async () => {
-        createSite({
-            '/api/proxy/series?take=100&page=1&includeMeta=true': {
-                data: [series('a', 'A'), series('b', 'B ')],
-                meta: { page: 1, lastPage: 2 },
+    it('should take every page of the list in A-Z order, with the date of the last update, three requests a second', async () => {
+        const requests = createSite({
+            '/browse?page=1&sort=az': {
+                series: [
+                    seriesOf(1, 'a-comic', ' A Comic ', '2026-12-05T17:13:06.835+00:00'),
+                    seriesOf(2, null, 'B Comic', null),
+                ],
+                seriesMeta: { total: 3, page: 1, lastPage: 2 },
             },
-            '/api/proxy/series?take=100&page=2&includeMeta=true': {
-                data: [series('c', 'C')],
-                meta: { page: 2, lastPage: 2 },
+            '/browse?page=2&sort=az': {
+                series: [seriesOf(3, 'c-comic', 'C Comic', '2026-11-01T00:00:00.000Z')],
+                seriesMeta: { total: 3, page: 2, lastPage: 2 },
             },
         });
         const { connector } = createConnector();
@@ -102,28 +110,134 @@ describe('Voratoon', () => {
         const mangas = await connector._getMangas();
 
         expect(mangas).toEqual([
-            { id: 'a', title: 'A' },
-            { id: 'b', title: 'B' },
-            { id: 'c', title: 'C' },
+            { id: 'a-comic', title: 'A Comic', updated: Date.UTC(2026, 11, 5, 17, 13, 6, 835) },
+            { id: '2', title: 'B Comic', updated: undefined },
+            { id: 'c-comic', title: 'C Comic', updated: Date.UTC(2026, 10, 1) },
         ]);
         expect(connector.wait).toHaveBeenCalledTimes(1);
+        expect(connector.wait).toHaveBeenCalledWith(350);
+        // as the navigation of the website asks for a page
+        const { headers } = requests[0];
+        expect(headers.get('rsc')).toBe('1');
+        expect(headers.get('x-sec-fetch-site')).toBe('same-origin');
+        expect(headers.get('x-referer')).toBe('https://voratoon.co/');
     });
 
-    it('should follow the domain of the settings, for the API, the headers and the links', async () => {
-        const site = createSite({
-            '/api/proxy/series/a/chapters': { data: [{ data: { index: 1, title: 'Awal' } }] },
+    it('should name the chapters after their number and title', async () => {
+        createSite({ '/series/swordmasters-youngest-son': SERIES });
+        const { connector } = createConnector();
+
+        expect(await connector._getChapters({ id: 'swordmasters-youngest-son' })).toEqual([
+            { id: '224', title: 'Chapter 224' },
+            { id: '223.5', title: 'Chapter 223.5: Special' },
+            { id: '1', title: 'Chapter 1' },
+        ]);
+    });
+
+    it('should hand out the images of a chapter as images of the page of the chapter', async () => {
+        const images = [
+            'https://cdn.voratoon.com/img/224/000.jpg',
+            'https://cdn.voratoon.com/img/224/001.jpg',
+        ];
+        createSite({
+            '/series/swordmasters-youngest-son/chapter/224': {
+                series: SERIES.series,
+                chapter: { id: 3, chapterIndex: 224, data: { images } },
+                chapters: SERIES.chapters,
+            },
         });
+        const { connector } = createConnector();
+
+        const pages = await connector._getPages({
+            id: '224',
+            manga: { id: 'swordmasters-youngest-son' },
+        });
+
+        const referer = 'https://voratoon.co/series/swordmasters-youngest-son/chapter/224';
+        expect(pages.map(payloadOf)).toEqual(images.map((url) => ({ url, referer })));
+        expect(Engine.Request.fetchUI).not.toHaveBeenCalled();
+    });
+
+    it('should read the images from the reader of the page when the data of the chapter has none', async () => {
+        createSite({
+            '/series/a/chapter/2': {
+                series: SERIES.series,
+                chapter: { chapterIndex: 2, data: { images: [] } },
+            },
+        });
+        const { connector } = createConnector();
+        Engine.Request.fetchUI.mockResolvedValue(['https://cdn.voratoon.com/img/2/000.jpg']);
+
+        const pages = await connector._getPages({ id: '2', manga: { id: 'a' } });
+
+        expect(pages.map((uri) => payloadOf(uri).url)).toEqual([
+            'https://cdn.voratoon.com/img/2/000.jpg',
+        ]);
+        const [request, script] = Engine.Request.fetchUI.mock.calls[0];
+        expect(request.url).toBe('https://voratoon.co/series/a/chapter/2');
+        expect(script).toContain('img[data-chapter-page]');
+    });
+
+    it('should fetch an image as an image of the page of its chapter', async () => {
+        const requests = createSite({
+            '/img/1.jpg': () =>
+                new Response(new Uint8Array([255, 216]), {
+                    headers: { 'content-type': 'image/jpeg' },
+                }),
+        });
+        const { connector } = createConnector();
+
+        const image = await connector._handleConnectorURI({
+            url: 'https://voratoon.co/img/1.jpg',
+            referer: 'https://voratoon.co/series/a/chapter/2',
+        });
+
+        expect([image.mimeType, Array.from(image.data)]).toEqual(['image/jpeg', [255, 216]]);
+        expect(requests[0].headers.get('x-referer')).toBe('https://voratoon.co/series/a/chapter/2');
+        expect(requests[0].headers.get('x-sec-fetch-dest')).toBe('image');
+    });
+
+    it('should say what is wrong with a page of the website', async () => {
+        createSite({ '/series/a': { other: true } });
+        const { connector } = createConnector();
+        await expect(connector._getChapters({ id: 'b' })).rejects.toThrow(
+            '(status: 404) - Not Found',
+        );
+        await expect(connector._getChapters({ id: 'a' })).rejects.toThrow(
+            'The page "https://voratoon.co/series/a" holds no series and chapters.',
+        );
+    });
+
+    it('should take a series from the link of the series or of one of its chapters', async () => {
+        createSite({ '/series/swordmasters-youngest-son': SERIES });
+        const { connector } = createConnector();
+        for (const link of [
+            'https://voratoon.co/series/swordmasters-youngest-son',
+            'https://voratoon.co/series/swordmasters-youngest-son/chapter/224',
+        ]) {
+            const manga = await connector._getMangaFromURI(new URL(link));
+            expect([manga.id, manga.title]).toEqual([
+                'swordmasters-youngest-son',
+                'Swordmaster’s Youngest Son',
+            ]);
+        }
+        await expect(
+            connector._getMangaFromURI(new URL('https://voratoon.co/browse')),
+        ).rejects.toThrow('This is no link of a series of Voratoon');
+    });
+
+    it('should follow the domain of the settings, and still take the links of the earlier domains', async () => {
+        const requests = createSite({ '/series/a': SERIES });
         const { connector, listeners } = createConnector();
-
-        connector.config.url.value = 'https://voratoon.net/ ';
+        connector.config.url.value = 'https://voratoon.example/ ';
         listeners.saved();
-        const chapters = await connector._getChapters({ id: 'a' });
 
-        expect(chapters).toEqual([{ id: 1, title: 'Chapter 1 Awal' }]);
-        expect(site.requests.at(-1).url).toBe('https://voratoon.net/api/proxy/series/a/chapters');
-        expect(site.requests.at(-1).headers.get('x-origin')).toBe('https://voratoon.net');
-        expect(connector.canHandleURI(new URL('https://voratoon.net/series/a'))).toBe(true);
-        expect(connector.canHandleURI(new URL('https://v9.voratoon.com/series/a'))).toBe(true);
+        await connector._getChapters({ id: 'a' });
+
+        expect(requests[0].url).toBe('https://voratoon.example/series/a');
+        expect(requests[0].headers.get('x-origin')).toBe('https://voratoon.example');
+        expect(connector.canHandleURI(new URL('https://voratoon.example/series/a'))).toBe(true);
+        expect(connector.canHandleURI(new URL('https://v2.voratoon.com/series/a'))).toBe(true);
         expect(connector.canHandleURI(new URL('https://example.com/series/a'))).toBe(false);
     });
 });
