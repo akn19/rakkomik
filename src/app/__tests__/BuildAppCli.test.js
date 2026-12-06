@@ -41,6 +41,9 @@ describe('main', () => {
         expect(mainOf('linux').hosts).toEqual({
             windows: 'win32',
             linux: 'linux',
+            // the two halves of linux, for two runners
+            'linux:deb': 'linux',
+            'linux:rpm': 'linux',
             macos: 'darwin',
         });
     });
@@ -49,6 +52,8 @@ describe('main', () => {
         it.each([
             ['windows', 'win32', ['buildIS 64', 'buildIS ARM64', 'buildZIP 64', 'buildZIP ARM64']],
             ['linux', 'linux', ['buildDEB 64', 'buildDEB ARM64', 'buildRPM 64', 'buildRPM ARM64']],
+            ['linux:deb', 'linux', ['buildDEB 64', 'buildDEB ARM64']],
+            ['linux:rpm', 'linux', ['buildRPM 64', 'buildRPM ARM64']],
             ['macos', 'darwin', ['buildDMG 64', 'buildDMG ARM64']],
         ])(
             'should build the packages of %s for both architectures on its own host, the 64-bit one first',
@@ -111,7 +116,7 @@ describe('main', () => {
             async (target) => {
                 const { main, calls } = mainOf('linux');
                 await expect(main([target])).rejects.toThrow(
-                    `Unknown target "${target}", use one of: windows, linux, macos`,
+                    `Unknown target "${target}", use one of: windows, linux, linux:deb, linux:rpm, macos`,
                 );
                 expect(calls).toEqual([]);
             },
@@ -147,7 +152,7 @@ describe('main', () => {
             async (target) => {
                 const { main } = mainOf('linux');
                 await expect(main([target])).rejects.toThrow(
-                    `Unknown target "${target}", use one of: windows, linux, macos`,
+                    `Unknown target "${target}", use one of: windows, linux, linux:deb, linux:rpm, macos`,
                 );
             },
         );
