@@ -55,6 +55,10 @@ const MANGA_SORT = {
     updated: { icon: 'clock', name: 'last update first' },
 };
 const MANGA_SORT_KEY = 'rakkomik.mangaSort';
+// why the order by the last update cannot be chosen
+const NO_DATES_HINT =
+    'Sorting by the last update is not available: this list has no dates of updates.\n' +
+    'Update the manga list of this website (its refresh button) to get them; some websites give no dates at all.';
 
 // the order that was chosen last time
 function initialMangaSort() {
@@ -180,14 +184,20 @@ export default function MangaPanel({ readerEnabled }) {
         () => sortMangas(filterMangas(mangaQuery.data || [], pattern), shownSort),
         [mangaQuery.data, pattern, shownSort],
     );
-    const nextSort =
-        shownSort === 'asc' ? 'desc' : shownSort === 'desc' && hasDates ? 'updated' : 'asc';
-    const cycleSort = () => {
-        setSort(nextSort);
+    const chooseSort = (next) => {
+        setSort(next);
         try {
-            window.localStorage.setItem(MANGA_SORT_KEY, nextSort);
+            window.localStorage.setItem(MANGA_SORT_KEY, next);
         } catch {
             // the order is kept for this session only
+        }
+    };
+    // the name: from A to Z, and from Z to A when that is shown; the last update: only for a list with dates
+    const nameSort = shownSort === 'desc' ? 'desc' : 'asc';
+    const nextNameSort = shownSort === 'asc' ? 'desc' : 'asc';
+    const sortByUpdate = () => {
+        if (hasDates) {
+            chooseSort('updated');
         }
     };
 
@@ -345,18 +355,32 @@ export default function MangaPanel({ readerEnabled }) {
                 <h2 id={headingId} className="flex-1">
                     Manga List
                 </h2>
+                {/* the order that is shown has a mark under its button */}
                 <button
                     type="button"
-                    onClick={cycleSort}
-                    title={`Click to sort the mangas ${MANGA_SORT[nextSort].name}${
-                        hasDates
-                            ? ''
-                            : '\n(no dates of updates in this list: update the list, if the website gives them)'
-                    }`}
-                    aria-label={`Sort the mangas (now ${MANGA_SORT[shownSort].name})`}
-                    className="rk-button"
+                    onClick={() => chooseSort(nextNameSort)}
+                    aria-pressed={shownSort !== 'updated'}
+                    title={`Click to sort the mangas by name, ${MANGA_SORT[nextNameSort].name}`}
+                    aria-label={`Sort the mangas by name (${MANGA_SORT[nameSort].name})`}
+                    className="rk-button aria-pressed:[box-shadow:inset_0_-2px_0_var(--list-marker-color)]"
                 >
-                    <Icon name={MANGA_SORT[shownSort].icon} size={16} />
+                    <Icon name={MANGA_SORT[nameSort].icon} size={16} />
+                </button>
+                {/* without dates it stays in its place, inactive, and says why (a disabled button shows no tooltip) */}
+                <button
+                    type="button"
+                    onClick={sortByUpdate}
+                    aria-pressed={shownSort === 'updated'}
+                    aria-disabled={hasDates ? undefined : 'true'}
+                    title={
+                        hasDates
+                            ? 'Click to sort the mangas by their last update on the website, the newest first'
+                            : NO_DATES_HINT
+                    }
+                    aria-label="Sort the mangas by their last update"
+                    className="rk-button aria-pressed:[box-shadow:inset_0_-2px_0_var(--list-marker-color)] aria-disabled:cursor-not-allowed aria-disabled:opacity-25"
+                >
+                    <Icon name={MANGA_SORT.updated.icon} size={16} />
                 </button>
                 <button
                     type="button"
