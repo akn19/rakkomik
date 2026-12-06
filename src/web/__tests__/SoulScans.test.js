@@ -81,6 +81,30 @@ describe('Soul Scans', () => {
         );
     });
 
+    it('should take the number of pages from the first one, and ask for the others four at a time', async () => {
+        const requests = createSite((url) => {
+            if (url.pathname !== '/api/search') {
+                return undefined;
+            }
+            const page = Number(url.searchParams.get('page'));
+            // the shape of 2026-12-06: the numbers at the top, as texts
+            return json({
+                data: [{ slug: `s${page}`, title: `S${page}`, updated_at: null }],
+                page: String(page),
+                limit: '100',
+                total: '3',
+                total_pages: '3',
+            });
+        });
+        const connector = createConnector();
+        connector.wait = vi.fn(async () => undefined);
+
+        const mangas = await connector._getMangas();
+
+        expect(mangas.map((manga) => manga.id)).toEqual(['s1', 's2', 's3']);
+        expect(requests.map((url) => url.searchParams.get('page')).sort()).toEqual(['1', '2', '3']);
+    });
+
     it('should name the chapters after their number, and mark the locked ones', async () => {
         createSite((url) =>
             url.pathname === '/api/series/comic/a'

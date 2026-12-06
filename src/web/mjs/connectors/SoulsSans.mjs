@@ -1,5 +1,6 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
 /*
  * Soul Scans: an API of the LoneSeal family (the extension of Keiyoushi, lib-multisrc/loneseal) on the domain of the site,
@@ -124,26 +125,43 @@ export default class SoulsSans extends Connector {
         return new Manga(this, data.slug, data.title.trim());
     }
 
+    /**
+     * The list: the first page names the number of pages (100 series a page, some 60 pages), the others are asked for four
+     * at a time. Without that number the pages are asked for one after the other until one is empty.
+     */
     async _getMangas() {
-        let mangaList = [];
-        for (let page = 1, run = true; run; page++) {
-            const mangas = await this._getMangasFromPage(page);
-            if (mangas.length === 0) {
-                run = false;
-            } else {
+        const first = await this._searchPage(1);
+        const last = Number(first.total_pages ?? (first.meta && first.meta.total_pages));
+        if (!last) {
+            const mangaList = this._mangasOf(first);
+            for (let page = 2, run = mangaList.length > 0; run; page++) {
+                const mangas = await this._getMangasFromPage(page);
+                run = mangas.length > 0;
                 mangaList.push(...mangas);
             }
+            return mangaList;
         }
-        return mangaList;
+        const pages = await inParallel(pagesFrom(2, last), (page) => this._searchPage(page), {
+            concurrency: 4,
+            perSecond: 4,
+            wait: this.wait.bind(this),
+        });
+        return [first, ...pages].flatMap((data) => this._mangasOf(data));
     }
 
-    async _getMangasFromPage(page) {
+    _searchPage(page) {
         const uri = new URL('search', this.api);
         uri.searchParams.set('type', 'COMIC');
         uri.searchParams.set('page', page);
         uri.searchParams.set('limit', '100');
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchJSON(request);
+        return this.fetchJSON(new Request(uri, this.requestOptions));
+    }
+
+    async _getMangasFromPage(page) {
+        return this._mangasOf(await this._searchPage(page));
+    }
+
+    _mangasOf(data) {
         return data.data.map((entry) => {
             return {
                 id: entry.slug,

@@ -50,7 +50,7 @@ function createConnector() {
 const meta = (fields) => ({ request_id: 'r', process_time: '1ms', ...fields });
 
 describe('Shinigami', () => {
-    it('should take the list from the API in pages of 100, with a pause between them', async () => {
+    it('should take the list from the API in pages of 100, three at a time and three a second', async () => {
         const all = Array.from({ length: 150 }, (_, index) => ({
             manga_id: `id-${index}`,
             title: ` Title ${index} `,
@@ -72,12 +72,14 @@ describe('Shinigami', () => {
 
         expect(mangas).toHaveLength(150);
         expect(mangas[0]).toEqual({ id: 'id-0', title: 'Title 0' });
-        expect(requests.map(({ url }) => url.host + url.pathname + url.search)).toEqual([
+        // the API names no number of pages: the third one of the first three is empty and says that there is no next one
+        expect(requests.map(({ url }) => url.host + url.pathname + url.search).sort()).toEqual([
             'api.shinigami.io/v1/manga/list?offset=0&limit=100',
             'api.shinigami.io/v1/manga/list?offset=100&limit=100',
+            'api.shinigami.io/v1/manga/list?offset=200&limit=100',
         ]);
         expect(requests[0].headers.get('accept')).toBe('application/json');
-        expect(connector.wait).toHaveBeenCalledTimes(1);
+        expect(connector.wait).toHaveBeenCalledTimes(2);
     });
 
     it('should give the time of the latest chapter for the order of the list, or the update of the series', async () => {

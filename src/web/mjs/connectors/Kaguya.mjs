@@ -1,6 +1,7 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 import { hexToBytes } from '../engine/Crypto.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
 /*
  * Kaguya ID: a Next.js site whose data comes from an API of its own (tsuki.kaguya.re): the list of the comics and a comic
@@ -362,23 +363,26 @@ export default class Kaguya extends Connector {
         return new Request(new URL(path, this.api + '/'), this.requestOptions);
     }
 
+    /**
+     * The list: the first page names the number of pages (100 comics a page), the others are asked for four at a time.
+     */
     async _getMangas() {
-        const mangas = [];
-        for (let page = 1, last = 1; page <= last; page++) {
-            const { data } = await this.fetchJSON(
-                this._apiRequest(`comics?limit=100&page=${page}&sort=az`),
-            );
-            last = data.meta.totalPages;
-            mangas.push(
-                ...data.data.map(({ slug, title, updatedAt }) => ({
-                    id: slug,
-                    title: title.trim(),
-                    // the order of the list by the last update
-                    updated: Date.parse(updatedAt) || undefined,
-                })),
-            );
-        }
-        return mangas;
+        const page = (number) =>
+            this.fetchJSON(this._apiRequest(`comics?limit=100&page=${number}&sort=az`));
+        const first = await page(1);
+        const rest = await inParallel(pagesFrom(2, first.data.meta.totalPages || 1), page, {
+            concurrency: 4,
+            perSecond: 4,
+            wait: this.wait.bind(this),
+        });
+        return [first, ...rest].flatMap(({ data }) =>
+            data.data.map(({ slug, title, updatedAt }) => ({
+                id: slug,
+                title: title.trim(),
+                // the order of the list by the last update
+                updated: Date.parse(updatedAt) || undefined,
+            })),
+        );
     }
 
     async _getChapters(manga) {

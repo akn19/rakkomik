@@ -1,5 +1,6 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel } from '../engine/Parallel.mjs';
 
 export default class ShinigamiID extends Connector {
     constructor() {
@@ -60,25 +61,34 @@ export default class ShinigamiID extends Connector {
         return new Manga(this, data.manga_id, data.title.trim());
     }
 
+    /**
+     * The list: 100 mangas a page (the most that the API takes). The API does not name the number of pages, so they are
+     * asked for three at a time (it takes three requests a second) until one says that there is no next one.
+     */
     async _getMangas() {
         const mangas = [];
-        for (let offset = 0, more = true; more; offset += 100) {
-            // the API takes three requests a second
-            if (offset > 0) {
-                await this.wait(350);
+        for (let offset = 0, more = true; more; offset += 300) {
+            const pages = await inParallel(
+                [offset, offset + 100, offset + 200],
+                (start) =>
+                    this.fetchJSON(this._apiRequest(`./manga/list?offset=${start}&limit=100`)),
+                { concurrency: 3, perSecond: 3, wait: this.wait.bind(this) },
+            );
+            for (const { data, meta } of pages) {
+                mangas.push(
+                    ...data.map((manga) => ({
+                        id: manga.manga_id,
+                        title: manga.title.trim(),
+                        // the time of the latest chapter: the order of the list by the last update
+                        updated:
+                            Date.parse(manga.latest_chapter_time || manga.updated_at) || undefined,
+                    })),
+                );
+                more = data.length > 0 && !!(meta && meta.has_next);
+                if (!more) {
+                    break;
+                }
             }
-            const { data, meta } = await this.fetchJSON(
-                this._apiRequest(`./manga/list?offset=${offset}&limit=100`),
-            );
-            mangas.push(
-                ...data.map((manga) => ({
-                    id: manga.manga_id,
-                    title: manga.title.trim(),
-                    // the time of the latest chapter: the order of the list by the last update
-                    updated: Date.parse(manga.latest_chapter_time || manga.updated_at) || undefined,
-                })),
-            );
-            more = data.length > 0 && meta.has_next;
         }
         return mangas;
     }

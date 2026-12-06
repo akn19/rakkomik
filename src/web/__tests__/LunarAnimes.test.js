@@ -146,10 +146,11 @@ function createSite({ mangas = [], busy = 0 } = {}) {
         }
         if (path === '/api/manga/search') {
             const page = Number(url.searchParams.get('page'));
+            const limit = Number(url.searchParams.get('limit'));
             return json({
-                manga: mangas.slice((page - 1) * 30, page * 30),
+                manga: mangas.slice((page - 1) * limit, page * limit),
                 page,
-                total_pages: Math.ceil(mangas.length / 30),
+                total_pages: Math.ceil(mangas.length / limit),
             });
         }
         if (path.startsWith('/api/manga/title/')) {
@@ -243,18 +244,18 @@ describe('LunarAnimes', () => {
     });
 
     describe('the mangas', () => {
-        const mangas = Array.from({ length: 65 }, (_, index) => ({
+        const mangas = Array.from({ length: 265 }, (_, index) => ({
             slug: `manga-${index}`,
             title: `Manga ${index}`,
         }));
 
-        it('should list the mangas of all the pages of the search, two requests in a second', async () => {
+        it('should list the mangas of all the pages of the search, 100 a page, two requests in a second', async () => {
             const site = createSite({ mangas });
             const connector = createConnector();
             const list = await connector._getMangas();
-            expect(list).toHaveLength(65);
+            expect(list).toHaveLength(265);
             expect(list[0]).toEqual({ id: 'manga-0', title: 'Manga 0' });
-            expect(list[64]).toEqual({ id: 'manga-64', title: 'Manga 64' });
+            expect(list[264]).toEqual({ id: 'manga-264', title: 'Manga 264' });
             expect(site.log).toEqual([
                 'GET api.lunarx.cz/api/manga/search',
                 'GET api.lunarx.cz/api/manga/search',
@@ -262,9 +263,11 @@ describe('LunarAnimes', () => {
             ]);
             const request = fetch.mock.calls[0][0];
             expect(request.url).toBe(
-                'https://api.lunarx.cz/api/manga/search?page=1&limit=30&sort=relevance',
+                'https://api.lunarx.cz/api/manga/search?page=1&limit=100&sort=relevance',
             );
             expect(request.headers.get('x-referer')).toBe('https://lunarx.cz/');
+            // the third request waits for the rest of the second of the first two
+            expect(connector.wait).toHaveBeenCalledTimes(1);
         });
 
         it('should count the requests of the update of the list', async () => {
@@ -281,7 +284,7 @@ describe('LunarAnimes', () => {
                 vi.fn(async () => new Response('', { status: 500, statusText: 'Server Error' })),
             );
             await expect(createConnector()._getMangas()).rejects.toThrow(
-                'Failed to receive content from "https://api.lunarx.cz/api/manga/search?page=1&limit=30&sort=relevance" (status: 500) - Server Error',
+                'Failed to receive content from "https://api.lunarx.cz/api/manga/search?page=1&limit=100&sort=relevance" (status: 500) - Server Error',
             );
         });
 

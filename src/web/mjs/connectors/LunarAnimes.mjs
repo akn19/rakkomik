@@ -1,6 +1,7 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 import { base64ToBytes } from '../engine/Crypto.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
 /*
  * Lunar (https://lunarx.cz, earlier lunarx.to and lunaranime.ru) hands out the images of a chapter to its own reader only,
@@ -452,19 +453,22 @@ export default class LunarAnimes extends Connector {
         }
     }
 
+    /**
+     * The list: 100 mangas a page (the most that the API gives), the first page names the number of pages, the others
+     * are asked for two at a time (the API takes two requests a second, see `_throttle`).
+     */
     async _getMangas() {
-        const mangas = [];
-        let page = 1;
-        let totalPages = 1;
-        do {
-            const data = await this._apiJSON(
-                `${this.apiUrl}/api/manga/search?page=${page}&limit=30&sort=relevance`,
+        const page = (number) =>
+            this._apiJSON(
+                `${this.apiUrl}/api/manga/search?page=${number}&limit=100&sort=relevance`,
             );
-            mangas.push(...data.manga.map((entry) => ({ id: entry.slug, title: entry.title })));
-            totalPages = data.total_pages || 1;
-            page++;
-        } while (page <= totalPages);
-        return mangas;
+        const first = await page(1);
+        const rest = await inParallel(pagesFrom(2, first.total_pages || 1), page, {
+            concurrency: 2,
+        });
+        return [first, ...rest].flatMap((data) =>
+            data.manga.map((entry) => ({ id: entry.slug, title: entry.title })),
+        );
     }
 
     // ============================== Chapters ===============================
