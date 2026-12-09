@@ -84,7 +84,13 @@ jobs:
           done
           failed=0
           for id in $(jq -r '.[].databaseId' <<< "$runs"); do
-            gh run watch "$id" --interval 20 > /dev/null || true
+            # every half minute: the jobs that the run still waits for (a job that waits for a runner says "queued")
+            while :; do
+              IFS=$'\t' read -r name state pending < <(gh run view "$id" --json workflowName,status,jobs --jq '[.workflowName, .status, ([.jobs[] | select(.status != "completed") | "\(.name) (\(.status))"] | join(", "))] | @tsv')
+              [ "$state" = completed ] && break
+              echo "$(date -u +%H:%M:%S) $name: waiting for ${pending:-the jobs to start}"
+              sleep 30
+            done
             IFS=$'\t' read -r name conclusion url < <(gh run view "$id" --json workflowName,conclusion,url --jq '[.workflowName, .conclusion, .url] | @tsv')
             echo "$name: $conclusion ($url)"
             if [ "$conclusion" != success ]; then
