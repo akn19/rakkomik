@@ -28,7 +28,7 @@ import Icon from './icon.jsx';
 
 const BOOKMARK_CONNECTOR_ID = 'bookmarks';
 // the folder viewer lists the folders of a directory: read again whenever it is shown, the list of the moment
-export const FOLDER_CONNECTOR_ID = 'folder';
+const FOLDER_CONNECTOR_ID = 'folder';
 const CLIPBOARD_CONNECTOR_ID = 'clipboard';
 
 // a row is as high as a pointer target (24 pixels)
