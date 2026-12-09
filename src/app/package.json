@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@xhayper/discord-rpc": "^1.5.1",
-    "fflate": "^0.8.3",
+    "fflate": "^0.8.4",
     "pino": "^10.4.0"
   }
 }
