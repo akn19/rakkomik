@@ -28,9 +28,10 @@ export default class FolderConnector {
                     `A local directory from which mangas can be shown within HakuNeko with the ${this.label} connector`,
                     `The directory only works with top-level manga folders, nested manga folders are not supported!`,
                     `The manga folders must also contain their chapters in the top-level!`,
+                    `When it is empty, the manga directory (where the downloads go) is shown.`,
                 ].join('\n'),
                 input: 'directory',
-                value: '', // Engine.Settings.baseDirectory.value
+                value: '',
             },
         };
     }
@@ -74,8 +75,16 @@ export default class FolderConnector {
     /**
      *
      */
+    /**
+     * The directory that is shown: the one of the setting, or the manga directory of the downloads when it is empty (a
+     * folder of mangas whose chapters are in the top-level, as the downloads are stored).
+     */
+    get directory() {
+        return this.config.path.value || Engine.Settings.baseDirectory.value;
+    }
+
     _getMangaList(callback) {
-        let directory = this.config.path.value;
+        let directory = this.directory;
         // the mangas are the folders of the directory
         this._readEntries(directory, (entry, isDirectory) => isDirectory)
             .then((entries) => {

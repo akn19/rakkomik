@@ -7,6 +7,7 @@ import {
     getBookmarks,
     subscribeBookmarks,
     subscribeMangaStatus,
+    subscribeSettings,
     getUpdateProgress,
     announceConnector,
     announceManga,
@@ -26,6 +27,8 @@ import StatusLine from './status.jsx';
 import Icon from './icon.jsx';
 
 const BOOKMARK_CONNECTOR_ID = 'bookmarks';
+// the folder viewer lists the folders of a directory: read again whenever it is shown, the list of the moment
+export const FOLDER_CONNECTOR_ID = 'folder';
 const CLIPBOARD_CONNECTOR_ID = 'clipboard';
 
 // a row is as high as a pointer target (24 pixels)
@@ -154,7 +157,19 @@ export default function MangaPanel({ readerEnabled }) {
         queryKey: ['mangas', effectiveId],
         queryFn: () => fetchMangaList(connector),
         enabled: !!connector,
+        // the list of a website is kept until it is updated; the folder viewer reads its directory, which changes on its
+        // own (downloads, another path in the settings), again whenever it is picked
+        staleTime: effectiveId === FOLDER_CONNECTOR_ID ? 0 : Infinity,
     });
+    // the directory of the folder viewer is a setting: it arrives with the stored settings (after a first list may have
+    // been read with none) and changes when they are saved
+    React.useEffect(
+        () =>
+            subscribeSettings(() =>
+                queryClient.invalidateQueries({ queryKey: ['mangas', FOLDER_CONNECTOR_ID] }),
+            ),
+        [queryClient],
+    );
 
     // Bookmarks of connectors that registered late become available once all are loaded.
     React.useEffect(() => {

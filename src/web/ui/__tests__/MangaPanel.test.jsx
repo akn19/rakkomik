@@ -1241,6 +1241,73 @@ describe('the bookmarked mangas in the list', () => {
     });
 });
 
+// The folder viewer (connectors/system/FolderConnector.mjs) lists the folders of a directory, which change on their own: its
+// list is read again whenever it is picked, and when the settings arrive or are saved (the directory is a setting).
+describe('the folder viewer', () => {
+    // a directory that holds the mangas of `folders` when it is read
+    function createFolderConnector() {
+        const connector = createConnector({
+            id: 'folder',
+            label: ' 【Folder Viewer】',
+            url: undefined,
+        });
+        connector.folders = [];
+        connector.getMangas = vi.fn((callback) =>
+            callback(
+                null,
+                connector.folders.map((title, index) =>
+                    createManga(connector, `/mangas/${index}`, title),
+                ),
+            ),
+        );
+        return connector;
+    }
+
+    it('should read the directory again when it is picked after another website, not show what it held before', async () => {
+        const folder = createFolderConnector();
+        engine = installEngine({ connectors: [site, folder] });
+        await mountLoaded();
+
+        // read once while the directory holds nothing yet (another path, or the settings not loaded yet)
+        await act(async () => selection.selectConnector('folder'));
+        await screen.findByText(/Manga list is loading or empty/);
+
+        folder.folders = ['Downloaded Manga'];
+        await act(async () => selection.selectConnector(site.id));
+        await screen.findByText('Akira');
+        await act(async () => selection.selectConnector('folder'));
+
+        expect(await screen.findByText('Downloaded Manga')).toBeTruthy();
+        expect(folder.getMangas).toHaveBeenCalledTimes(2);
+    });
+
+    it('should read the directory again when the settings are loaded or saved, while it is shown', async () => {
+        const folder = createFolderConnector();
+        engine = installEngine({ connectors: [site, folder] });
+        await mountLoaded();
+        await act(async () => selection.selectConnector('folder'));
+        await screen.findByText(/Manga list is loading or empty/);
+
+        folder.folders = ['From The Stored Path'];
+        act(() => engine.Settings.emit('loaded'));
+        expect(await screen.findByText('From The Stored Path')).toBeTruthy();
+
+        folder.folders = ['From Another Path'];
+        act(() => engine.Settings.emit('saved'));
+        expect(await screen.findByText('From Another Path')).toBeTruthy();
+    });
+
+    it('should keep the list of a website until it is updated', async () => {
+        await mountLoaded();
+        const other = createConnector({ id: 'other', label: 'Other' });
+        engine.Connectors.push(other);
+        await act(async () => selection.selectConnector('other'));
+        await act(async () => selection.selectConnector(site.id));
+        await screen.findByText('Akira');
+        expect(site.getMangas).toHaveBeenCalledTimes(1);
+    });
+});
+
 // A colour that is not defined is no error: the title quietly has the colour of the list. So the style sheet is read here.
 describe('the colour of a bookmarked manga', () => {
     const css = fs.readFileSync(path.join(import.meta.dirname, '..', 'index.css'), 'utf8');

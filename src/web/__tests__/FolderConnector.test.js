@@ -56,6 +56,26 @@ const addressed = (address) => decodeURIComponent(new URL(address).pathname);
 const addressOf = (file) => decodeURIComponent(pathToFileURL(file).pathname);
 const quiet = () => vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
+describe('the directory that is shown', () => {
+    it('should show the manga directory of the downloads when its own directory is not set', async () => {
+        env = createEnvironment(Storage);
+        fs.mkdirSync(path.join(env.mangas, 'Downloaded Manga', 'Chapter 1'), { recursive: true });
+        fs.mkdirSync(path.join(env.mangas, 'Another One'), { recursive: true });
+        const connector = new FolderConnector();
+
+        const [error, mangas] = await ask(connector, 'getMangas');
+
+        expect(error).toBeNull();
+        expect(titles(mangas)).toEqual(['Another One', 'Downloaded Manga']);
+        expect(connector.directory).toBe(env.mangas);
+    });
+
+    it('should show its own directory when it is set', () => {
+        const { connector, library } = start(['A Manga/']);
+        expect(connector.directory).toBe(library);
+    });
+});
+
 async function mangaOf(connector, title) {
     const [, mangas] = await ask(connector, 'getMangas');
     return mangas.find((manga) => manga.title === title);

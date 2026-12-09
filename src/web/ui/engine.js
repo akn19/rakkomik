@@ -145,9 +145,14 @@ export function subscribeSettings(listener) {
     } catch {
         return () => undefined;
     }
+    // when the stored settings are loaded (after the interface started) and whenever they are saved
     const handler = () => listener();
+    settings.addEventListener('loaded', handler);
     settings.addEventListener('saved', handler);
-    return () => settings.removeEventListener('saved', handler);
+    return () => {
+        settings.removeEventListener('loaded', handler);
+        settings.removeEventListener('saved', handler);
+    };
 }
 
 const NO_BOOKMARKS = [];
