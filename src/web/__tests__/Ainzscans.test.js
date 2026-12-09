@@ -103,4 +103,46 @@ describe('Ainz Scans', () => {
             '"Chapter 77" is locked on Ainz Scans.',
         );
     });
+
+    it('should take the list from the pages of the search, four at a time, with the date of the last update', async () => {
+        const requests = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (request) => {
+                const url = new URL(request.url);
+                requests.push(url);
+                const page = Number(url.searchParams.get('page'));
+                // the shape of 2026-12-09: the numbers of the pages at the top
+                return json({
+                    data: [
+                        {
+                            slug: `comic-${page}`,
+                            title: `Comic ${page} Bahasa Indonesia`,
+                            updated_at: `2026-12-0${page}T16:37:02.000Z`,
+                        },
+                    ],
+                    page,
+                    limit: 100,
+                    total: 3,
+                    total_pages: 3,
+                });
+            }),
+        );
+        const connector = new Ainzscans();
+        connector.wait = vi.fn(async () => undefined);
+
+        const mangas = await connector._getMangas();
+
+        expect(mangas).toEqual(
+            [1, 2, 3].map((page) => ({
+                id: `comic-${page}`,
+                title: `Comic ${page}`,
+                updated: Date.UTC(2026, 11, page, 16, 37, 2),
+            })),
+        );
+        expect(requests[0].href).toBe(
+            'https://api.ainzscans01.com/api/search?type=COMIC&page=1&limit=100&sort=latest&order=desc',
+        );
+        expect(requests.map((url) => url.searchParams.get('page')).sort()).toEqual(['1', '2', '3']);
+    });
 });

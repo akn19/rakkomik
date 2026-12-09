@@ -56,32 +56,13 @@ export default class Ainzscans extends LoneSeal {
         }
     }
 
-    async _getMangas() {
-        const mangaList = [];
-        for (let page = 1, run = true; run; page++) {
-            const mangas = await this._getMangasFromPage(page);
-            if (mangas.length > 0) {
-                mangaList.push(...mangas);
-            } else {
-                run = false;
-            }
-        }
-        return mangaList;
+    // the order of the search that the website uses
+    get _searchOrder() {
+        return { sort: 'latest', order: 'desc' };
     }
 
-    async _getMangasFromPage(page) {
-        const uri = new URL(
-            './search?type=COMIC&limit=100&page=' + page + '&sort=latest&order=desc',
-            this.api,
-        );
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchJSON(request);
-        return (data.data || []).map((entry) => {
-            return {
-                id: entry.slug,
-                title: this._cleanTitle(entry.title),
-            };
-        });
+    _titleOf(entry) {
+        return this._cleanTitle(entry.title);
     }
 
     async _getChapters(manga) {

@@ -1,4 +1,5 @@
 import Connector from '../../engine/Connector.mjs';
+import { inParallel, pagesFrom } from '../../engine/Parallel.mjs';
 
 /*
  * LoneSeal: the API of a family of Indonesian websites (Soul Scans, Ainz Scans, ...; the theme loneseal of the extensions of
@@ -72,6 +73,66 @@ export function fullResolution(url) {
 }
 
 export default class LoneSeal extends Connector {
+    /**
+     * The list: the first page of the search names the number of pages (100 series a page), the others are asked for four
+     * at a time. Without that number the pages are asked for one after the other until one is empty. Each series has the
+     * date of its last update.
+     */
+    async _getMangas() {
+        const first = await this._searchPage(1);
+        const last = Number(first.total_pages ?? (first.meta && first.meta.total_pages));
+        if (!last) {
+            const mangaList = this._mangasOf(first);
+            for (let page = 2, run = mangaList.length > 0; run; page++) {
+                const mangas = await this._getMangasFromPage(page);
+                run = mangas.length > 0;
+                mangaList.push(...mangas);
+            }
+            return mangaList;
+        }
+        const pages = await inParallel(pagesFrom(2, last), (page) => this._searchPage(page), {
+            concurrency: 4,
+            perSecond: 4,
+            wait: this.wait.bind(this),
+        });
+        return [first, ...pages].flatMap((data) => this._mangasOf(data));
+    }
+
+    _searchPage(page) {
+        const uri = new URL('search', this.api);
+        uri.searchParams.set('type', 'COMIC');
+        uri.searchParams.set('page', page);
+        uri.searchParams.set('limit', '100');
+        for (const [name, value] of Object.entries(this._searchOrder || {})) {
+            uri.searchParams.set(name, value);
+        }
+        return this.fetchJSON(new Request(uri, this.requestOptions));
+    }
+
+    async _getMangasFromPage(page) {
+        return this._mangasOf(await this._searchPage(page));
+    }
+
+    _mangasOf(data) {
+        return data.data.map((entry) => {
+            return {
+                id: entry.slug,
+                title: this._titleOf(entry),
+                // the order of the list by the last update
+                updated: Date.parse(entry.updated_at) || undefined,
+            };
+        });
+    }
+
+    /**
+     * The title of a series of the search.
+     * @param {{ title: string }} entry
+     * @returns {string}
+     */
+    _titleOf(entry) {
+        return entry.title.trim();
+    }
+
     /**
      * Whether the image of a page is an advertisement that the website adds to its chapters.
      * @param {string} url
