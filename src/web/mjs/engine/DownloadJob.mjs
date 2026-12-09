@@ -1,3 +1,14 @@
+export const NO_MANGA_DIRECTORY =
+    'Set the manga directory in the settings first: the downloads are stored there.';
+
+/**
+ * Whether the manga directory of the settings is set: without it, the downloads would land wherever the application runs.
+ */
+export function hasMangaDirectory() {
+    const directory = Engine.Settings.baseDirectory && Engine.Settings.baseDirectory.value;
+    return typeof directory === 'string' && directory.trim() !== '';
+}
+
 const events = {
     updated: 'updated',
 };
@@ -125,6 +136,14 @@ export default class DownloadJob extends EventTarget {
         };
         this._abort = new AbortController();
         this.setStatus(statusDefinitions.downloading);
+        // a job that was queued before the manga directory was emptied in the settings
+        if (!hasMangaDirectory()) {
+            this.errors.push(new Error(NO_MANGA_DIRECTORY));
+            this.setStatus(statusDefinitions.failed);
+            this.setProgress(100);
+            this._over();
+            return;
+        }
         this.chapter.getPages((error, data) => {
             // canceled while the connector collected the pages: nothing is downloaded, the place was given back already
             if (this.status === statusDefinitions.canceled) {

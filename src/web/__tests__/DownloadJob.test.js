@@ -21,6 +21,7 @@ beforeEach(() => {
     });
     globalThis.Engine = {
         Settings: {
+            baseDirectory: { value: '/mangas' },
             useSequentialMediaDownloads: { value: false },
             ignoreErrorOnDownload: { value: false },
         },
@@ -244,6 +245,25 @@ describe('setProgress', () => {
         const chapter = createChapter();
         new DownloadJob(chapter).setProgress(10);
         expect(chapter.setStatus).not.toHaveBeenCalled();
+    });
+});
+
+describe('downloadPages without a manga directory', () => {
+    it('should fail a job that was queued before the manga directory was emptied, without asking for the pages', async () => {
+        Engine.Settings.baseDirectory.value = '';
+        const fetch = stubFetch();
+        const chapter = createChapter();
+        const job = new DownloadJob(chapter);
+
+        const callback = await run(job);
+
+        expect(chapter.getPages).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(job.status).toBe('failed');
+        expect(job.errors.map((error) => error.message)).toEqual([
+            'Set the manga directory in the settings first: the downloads are stored there.',
+        ]);
+        expect(callback).toHaveBeenCalledTimes(1);
     });
 });
 

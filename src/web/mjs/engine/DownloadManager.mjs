@@ -1,4 +1,4 @@
-import DownloadJob from './DownloadJob.mjs';
+import DownloadJob, { hasMangaDirectory, NO_MANGA_DIRECTORY } from './DownloadJob.mjs';
 
 const statusDefinitions = {
     queued: 'queued', // chapter/manga that is queued for download to the users device
@@ -17,6 +17,9 @@ export default class DownloadManager extends EventTarget {
      * Add a new job to the download queue.
      */
     addDownload(chapter) {
+        if (!hasMangaDirectory()) {
+            throw new Error(NO_MANGA_DIRECTORY);
+        }
         let manga = chapter.manga;
         let connector = manga.connector;
 

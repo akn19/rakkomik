@@ -325,8 +325,13 @@ export default function ChaptersPanel({ readerEnabled }) {
     };
 
     const queue = (list) => {
-        addChapterDownloads(list);
-        notify(`Queued ${list.length} chapter(s).`, 'success');
+        try {
+            addChapterDownloads(list);
+            notify(`Queued ${list.length} chapter(s).`, 'success');
+        } catch (error) {
+            // no manga directory in the settings: nothing is queued
+            notify(`Nothing was downloaded: ${error.message}`, 'error');
+        }
     };
 
     const onDownloadAll = () => {

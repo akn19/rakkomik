@@ -31,6 +31,7 @@ beforeEach(() => {
     );
     globalThis.Engine = {
         Settings: {
+            baseDirectory: { value: '/mangas' },
             useSequentialMediaDownloads: { value: false },
             ignoreErrorOnDownload: { value: false },
             chapterFormat: { value: '.cbz' },
@@ -160,6 +161,21 @@ describe('addDownload', () => {
         expect(chapter.manga.updateStatus).toHaveBeenCalledTimes(1);
         expect(events).toEqual([{ type: 'updated', job: jobs[0], status: 'queued', progress: 0 }]);
     });
+
+    it.each([[''], ['   '], [undefined]])(
+        'should refuse a chapter while the manga directory is not set (%j), and queue nothing',
+        (directory) => {
+            Engine.Settings.baseDirectory.value = directory;
+            const manager = createManager();
+            const chapter = createChapter(createConnector('site'), 'Chapter 1');
+
+            expect(() => manager.addDownload(chapter)).toThrow(
+                'Set the manga directory in the settings first: the downloads are stored there.',
+            );
+            expect(manager.queue.site).toBeUndefined();
+            expect(chapter.statuses).toEqual([]);
+        },
+    );
 
     it('should not start the job at once, the worker does', () => {
         const manager = createManager();

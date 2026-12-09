@@ -731,9 +731,10 @@ export default class Storage {
      */
     _connectorOutputPath(connector) {
         let output = Engine.Settings.baseDirectory.value;
-        // NOTE: Some (system) connectors are defining their own directory
+        // NOTE: Some (system) connectors are defining their own directory (the folder viewer shows the manga directory when
+        // its own is not set)
         if (connector.config && connector.config.path) {
-            output = connector.config.path.value;
+            output = connector.config.path.value || output;
         } else {
             if (Engine.Settings.useSubdirectory.value) {
                 output = this.path.join(output, this.sanatizePath(connector.label));

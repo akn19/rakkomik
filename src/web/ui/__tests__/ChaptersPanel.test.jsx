@@ -842,6 +842,25 @@ describe('chapters panel', () => {
             },
         );
 
+        it('should say why nothing was queued when the engine refuses the download (no manga directory)', async () => {
+            const manga = mangaWith([{ title: 'Chapter 1', status: 'available' }]);
+            await showManga(manga);
+            engine.DownloadManager.addDownload.mockImplementation(() => {
+                throw new Error(
+                    'Set the manga directory in the settings first: the downloads are stored there.',
+                );
+            });
+
+            fireEvent.click(statusButtonOf('Chapter 1'));
+
+            expect(
+                toastOf(
+                    'Nothing was downloaded: Set the manga directory in the settings first: the downloads are stored there.',
+                ).className,
+            ).toMatch(/red/);
+            expect(screen.queryByText('Queued 1 chapter(s).')).toBeNull();
+        });
+
         it.each(['unavailable', 'offline', 'something else', undefined])(
             'should say that there is nothing to do for a chapter that is %s',
             async (status) => {
