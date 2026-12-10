@@ -106,6 +106,7 @@ module.exports = class ElectronBootstrap {
         this._registerCacheProtocol();
         this._registerConnectorProtocol();
         this._registerPermissionHandler();
+        this._registerNotifications();
         this._createWindow();
     }
 
@@ -241,6 +242,61 @@ module.exports = class ElectronBootstrap {
                 callback(permissionsGranted.includes(permission));
             },
         );
+    }
+
+    /**
+     * Desktop notifications of the renderer (the downloads that are over). The channel is registered once: the window may be
+     * opened again (macOS), the channel stays.
+     */
+    _registerNotifications() {
+        // a notification is kept until it is clicked or closed: one that is garbage collected before loses its click
+        this._notifications = new Set();
+        electron.ipcMain.handle('rakkomik:notification:show', (event, title, body) =>
+            this._showNotification(title, body),
+        );
+    }
+
+    /**
+     * Show a notification while the user does not look at the window (it is hidden, minimized or in the background): the
+     * window itself tells the same. A click brings the window back, out of the tray too.
+     * @returns {boolean} whether it was shown
+     */
+    _showNotification(title, body) {
+        const win = this._window;
+        const watched = win && !win.isDestroyed() && win.isVisible() && win.isFocused();
+        if (watched || !electron.Notification.isSupported()) {
+            return false;
+        }
+        const notification = new electron.Notification({
+            title: String(title),
+            body: String(body),
+            icon: this._appIcon,
+        });
+        const forget = () => this._notifications.delete(notification);
+        notification.on('click', () => {
+            forget();
+            this._showWindow();
+        });
+        notification.on('close', forget);
+        notification.on('failed', forget);
+        this._notifications.add(notification);
+        notification.show();
+        return true;
+    }
+
+    _showWindow() {
+        const win = this._window;
+        if (!win || win.isDestroyed()) {
+            return;
+        }
+        if (process.platform === 'darwin') {
+            electron.app.dock.show();
+        }
+        if (win.isMinimized()) {
+            win.restore();
+        }
+        win.show();
+        win.focus();
     }
 
     /**

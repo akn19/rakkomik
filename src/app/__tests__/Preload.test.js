@@ -73,6 +73,11 @@ const TABLE = [
     ['update.check', [], 'rakkomik:update:check'],
     ['update.apply', [], 'rakkomik:update:apply'],
     ['update.restart', [], 'rakkomik:update:restart'],
+    [
+        'notification.show',
+        ['Downloads finished', '2 chapter(s) downloaded.'],
+        'rakkomik:notification:show',
+    ],
 ];
 
 describe('preload', () => {
@@ -148,6 +153,7 @@ describe('preload', () => {
                 pdf: ['render'],
                 presence: ['clearAndDestroy', 'ensureStarted', 'setActivity'],
                 update: ['apply', 'check', 'current', 'restart'],
+                notification: ['show'],
                 on: 'function',
                 send: 'function',
             });
@@ -321,6 +327,8 @@ describe('preload', () => {
                 const Bridge = require(`../${name}`);
                 new Bridge({ warn: vi.fn() }).register();
             }
+            // the notifications need the main window: the bootstrap offers them when the application is ready
+            require('../ElectronBootstrap').prototype._registerNotifications.call({});
             expect(handled).toEqual(new Set(TABLE.map(([, , channel]) => channel)));
             // a channel twice would make Electron throw while the application starts
             expect(electron.ipcMain.handle).toHaveBeenCalledTimes(handled.size);

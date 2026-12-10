@@ -18,6 +18,7 @@ const CHROMIUM_USER_AGENT =
 const world = {
     windows: [],
     trays: [],
+    notifications: [],
     loading: false,
     // answers the requests of the main process the way the renderer does: (channel, payload) => answer
     reply: undefined,
@@ -43,6 +44,21 @@ function createWindow(options) {
         setMenuBarVisibility: vi.fn(),
         show: vi.fn(),
         hide: vi.fn(),
+        // what the user sees of the window: shown in the foreground, until a test says otherwise
+        visible: true,
+        focused: true,
+        minimized: false,
+        isVisible() {
+            return this.visible;
+        },
+        isFocused() {
+            return this.focused;
+        },
+        isMinimized() {
+            return this.minimized;
+        },
+        restore: vi.fn(),
+        focus: vi.fn(),
         loadURL: vi.fn(async () => undefined),
         isDestroyed() {
             return this.destroyed;
@@ -100,6 +116,14 @@ const electron = mockModule('electron', () => {
         },
         clipboard: { readText: vi.fn(() => ''), writeText: vi.fn() },
         nativeImage: { createFromPath: vi.fn((file) => ({ file })) },
+        Notification: Object.assign(
+            vi.fn(function (options) {
+                const notification = Object.assign(new EventEmitter(), { options, show: vi.fn() });
+                world.notifications.push(notification);
+                return notification;
+            }),
+            { isSupported: vi.fn(() => true) },
+        ),
         protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
         session: {
             defaultSession: {
@@ -172,6 +196,8 @@ describe('ElectronBootstrap', () => {
         logger = { warn: vi.fn(), info: vi.fn(), error: vi.fn() };
         world.windows.length = 0;
         world.trays.length = 0;
+        world.notifications.length = 0;
+        electron.Notification.isSupported.mockReturnValue(true);
         world.loading = false;
         world.reply = undefined;
         electron.app.removeAllListeners();
@@ -1377,6 +1403,113 @@ describe('ElectronBootstrap', () => {
                 expect(electron.clipboard.writeText).not.toHaveBeenCalled();
                 expect(mainWindow().webContents.loadURL).not.toHaveBeenCalled();
             });
+        });
+    });
+
+    describe('desktop notifications', () => {
+        const show = (title = 'Downloads finished', body = '2 chapter(s) downloaded.') => {
+            const [, handler] = electron.ipcMain.handle.mock.calls.find(
+                ([channel]) => channel === 'rakkomik:notification:show',
+            );
+            return handler({ sender: mainWindow().webContents }, title, body);
+        };
+
+        it('should offer the channel once, however often the window is opened again', async () => {
+            await launch();
+            electron.ipcMain.emit('quit');
+            await settle();
+            electron.app.emit('activate');
+            const channels = electron.ipcMain.handle.mock.calls.map(([channel]) => channel);
+            expect(
+                channels.filter((channel) => channel === 'rakkomik:notification:show'),
+            ).toHaveLength(1);
+        });
+
+        it('should not tell a user who looks at the window', async () => {
+            await launch();
+            expect(show()).toBe(false);
+            expect(electron.Notification).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['in the background', { focused: false }],
+            ['minimized', { focused: false, minimized: true }],
+            ['hidden in the tray', { visible: false, focused: false }],
+            ['shown but not focused, with the focus taken by a hidden window', { visible: false }],
+        ])(
+            'should show the notification, with the icon of the application, while the window is %s',
+            async (_, state) => {
+                await launch();
+                Object.assign(mainWindow(), state);
+                expect(show('Downloads finished with errors', '1 chapter(s) failed.')).toBe(true);
+                expect(world.notifications).toHaveLength(1);
+                const [notification] = world.notifications;
+                expect(notification.options).toEqual({
+                    title: 'Downloads finished with errors',
+                    body: '1 chapter(s) failed.',
+                    icon: bootstrap._appIcon,
+                });
+                expect(notification.show).toHaveBeenCalledTimes(1);
+            },
+        );
+
+        it('should show nothing where the system has no notifications', async () => {
+            await launch();
+            mainWindow().focused = false;
+            electron.Notification.isSupported.mockReturnValue(false);
+            expect(show()).toBe(false);
+            expect(electron.Notification).not.toHaveBeenCalled();
+        });
+
+        it('should bring the window back when the notification is clicked, out of the minimized state', async () => {
+            await launch();
+            const win = mainWindow();
+            Object.assign(win, { focused: false, minimized: true });
+            show();
+            win.show.mockClear();
+            world.notifications[0].emit('click');
+            expect(win.restore).toHaveBeenCalledTimes(1);
+            expect(win.show).toHaveBeenCalledTimes(1);
+            expect(win.focus).toHaveBeenCalledTimes(1);
+            expect(electron.app.dock.show).not.toHaveBeenCalled();
+        });
+
+        it('should bring the window back out of the tray and into the dock of macOS', async () => {
+            await withPlatform('darwin', async () => {
+                await launch();
+                const win = mainWindow();
+                Object.assign(win, { visible: false, focused: false });
+                show();
+                world.notifications[0].emit('click');
+                expect(electron.app.dock.show).toHaveBeenCalledTimes(1);
+                expect(win.restore).not.toHaveBeenCalled();
+                expect(win.focus).toHaveBeenCalledTimes(1);
+            });
+        });
+
+        it('should keep a notification until it is clicked, closed or failed, so that its click is not lost', async () => {
+            await launch();
+            mainWindow().focused = false;
+            show();
+            show();
+            show();
+            expect(bootstrap._notifications.size).toBe(3);
+            const [clicked, closed, failed] = world.notifications;
+            clicked.emit('click');
+            closed.emit('close');
+            failed.emit('failed', {}, 'no daemon');
+            expect(bootstrap._notifications.size).toBe(0);
+        });
+
+        it('should do nothing on a click after the window is gone', async () => {
+            await launch();
+            const win = mainWindow();
+            win.focused = false;
+            show();
+            electron.ipcMain.emit('quit');
+            await settle();
+            expect(() => world.notifications[0].emit('click')).not.toThrow();
+            expect(win.focus).not.toHaveBeenCalled();
         });
     });
 

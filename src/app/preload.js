@@ -79,6 +79,10 @@ contextBridge.exposeInMainWorld('hakuneko', {
         setActivity: (status) => ipcRenderer.invoke('rakkomik:presence:setActivity', status),
         clearAndDestroy: () => ipcRenderer.invoke('rakkomik:presence:clearAndDestroy'),
     },
+    // a desktop notification, shown while the window is not looked at (ElectronBootstrap); resolves to whether it was shown
+    notification: {
+        show: (title, body) => ipcRenderer.invoke('rakkomik:notification:show', title, body),
+    },
     // updates of the web part while the application runs (UpdateBridge); their steps arrive as `update-progress`
     update: {
         current: () => ipcRenderer.invoke('rakkomik:update:current'),

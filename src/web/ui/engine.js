@@ -455,6 +455,20 @@ export function subscribeAppClose(listener) {
     };
 }
 
+/**
+ * A desktop notification, which the application shows while its window is not looked at. The web part is updated before the
+ * application is: an application that has no notifications yet shows nothing.
+ */
+export function showDesktopNotification(title, body) {
+    const bridge = typeof window !== 'undefined' ? window.hakuneko : undefined;
+    if (!bridge || !bridge.notification || typeof bridge.notification.show !== 'function') {
+        return;
+    }
+    Promise.resolve()
+        .then(() => bridge.notification.show(title, body))
+        .catch((error) => console.warn('The notification could not be shown:', error));
+}
+
 export function quitApp() {
     const bridge = typeof window !== 'undefined' ? window.hakuneko : undefined;
     if (bridge) {

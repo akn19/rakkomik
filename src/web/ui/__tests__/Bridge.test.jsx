@@ -541,3 +541,35 @@ describe('announcing the selection', () => {
         expect(connector).not.toHaveBeenCalled();
     });
 });
+
+describe('desktop notifications', () => {
+    it('should hand the notification to the application', () => {
+        const shell = installBridge();
+        shell.notification = { show: vi.fn(async () => true) };
+        bridge.showDesktopNotification('Downloads finished', '2 chapter(s) downloaded.');
+        return vi.waitFor(() =>
+            expect(shell.notification.show).toHaveBeenCalledExactlyOnceWith(
+                'Downloads finished',
+                '2 chapter(s) downloaded.',
+            ),
+        );
+    });
+
+    it('should show nothing, and not fail, in an application that has no notifications yet', () => {
+        installBridge();
+        expect(() => bridge.showDesktopNotification('Downloads finished', 'x')).not.toThrow();
+        delete window.hakuneko;
+        expect(() => bridge.showDesktopNotification('Downloads finished', 'x')).not.toThrow();
+    });
+
+    it('should only warn when the application cannot show it', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const shell = installBridge();
+        const failure = new Error('No handler registered');
+        shell.notification = { show: vi.fn(async () => Promise.reject(failure)) };
+        bridge.showDesktopNotification('Downloads finished', 'x');
+        await vi.waitFor(() =>
+            expect(warn).toHaveBeenCalledWith('The notification could not be shown:', failure),
+        );
+    });
+});
