@@ -4,6 +4,7 @@ import {
     useDownloadJobs,
     useCancelDownloads,
     useClearFailedDownloads,
+    useRetryFailedDownloads,
     isCancelable,
     isFailed,
 } from './downloads.js';
@@ -49,6 +50,7 @@ export default function JobsBar({ inert }) {
     const jobs = useDownloadJobs();
     const { cancel, cancelAll } = useCancelDownloads();
     const clearFailed = useClearFailedDownloads();
+    const retryFailed = useRetryFailedDownloads();
     const [open, setOpen] = React.useState(false);
     const [confirmAll, setConfirmAll] = React.useState(false);
     const listId = React.useId();
@@ -199,6 +201,18 @@ export default function JobsBar({ inert }) {
                         className="rk-button disabled:cursor-not-allowed disabled:opacity-25"
                     >
                         <Icon name="ban" size={16} />
+                    </button>
+                </div>
+                <div className="p-[0.25em]">
+                    <button
+                        type="button"
+                        title="Download the failed chapters again"
+                        aria-label="Retry the failed downloads"
+                        disabled={failed.length === 0}
+                        onClick={retryFailed}
+                        className="rk-button disabled:cursor-not-allowed disabled:opacity-25"
+                    >
+                        <Icon name="refresh" size={16} />
                     </button>
                 </div>
                 <div className="p-[0.25em]">

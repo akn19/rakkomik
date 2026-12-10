@@ -247,6 +247,22 @@ describe('canceling downloads', () => {
         expect(clearButton().disabled).toBe(true);
     });
 
+    it('should download the failed chapters again with its button, and only offer it while one failed', () => {
+        const retryButton = () =>
+            screen.getByRole('button', { name: 'Retry the failed downloads' });
+        const [failed] = queued(
+            job('Chapter 1', { status: 'failed' }),
+            job('Chapter 2', { status: 'downloading' }),
+        );
+        renderWithProviders(<JobsBar />, { selection: false });
+        expect(retryButton().title).toBe('Download the failed chapters again');
+        fireEvent.click(retryButton());
+        expect(engine.DownloadManager.addDownload).toHaveBeenCalledExactlyOnceWith(failed.chapter);
+        expect(toast('Queued 1 failed download(s) again.').className).toMatch(/green/);
+        expect(screen.getByText('2 Download(s)')).toBeTruthy();
+        expect(retryButton().disabled).toBe(true);
+    });
+
     it('should report a download that could not be canceled', () => {
         queued(job('Chapter 1', { status: 'queued' }));
         engine.DownloadManager.cancel.mockImplementationOnce(() => {

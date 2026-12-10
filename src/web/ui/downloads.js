@@ -5,6 +5,7 @@ import {
     cancelDownload,
     cancelAllDownloads,
     clearFailedDownloads,
+    retryFailedDownloads,
 } from './engine.js';
 import { useToast } from './notify.jsx';
 
@@ -39,6 +40,26 @@ export function useClearFailedDownloads() {
             }
         } catch (error) {
             notify(`Could not clear the failed downloads: ${error.message}`, 'error');
+        }
+    };
+}
+
+/**
+ * Downloading the failed chapters again, with the message that tells what came of it (shared by the jobs bar and the
+ * downloads view).
+ */
+export function useRetryFailedDownloads() {
+    const { notify } = useToast();
+    return () => {
+        try {
+            const queued = retryFailedDownloads();
+            if (queued > 0) {
+                notify(`Queued ${queued} failed download(s) again.`, 'success');
+            } else {
+                notify('No failed download was left to retry.', 'info');
+            }
+        } catch (error) {
+            notify(`Nothing was downloaded again: ${error.message}`, 'error');
         }
     };
 }

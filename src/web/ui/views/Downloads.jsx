@@ -4,6 +4,7 @@ import {
     useDownloadJobs,
     useCancelDownloads,
     useClearFailedDownloads,
+    useRetryFailedDownloads,
     isCancelable,
     isFailed,
 } from '../downloads.js';
@@ -37,6 +38,7 @@ export default function DownloadsView() {
     const jobs = useDownloadJobs();
     const { cancel, cancelAll } = useCancelDownloads();
     const clearFailed = useClearFailedDownloads();
+    const retryFailed = useRetryFailedDownloads();
     const [confirmRestart, setConfirmRestart] = React.useState(null);
     const [confirmAll, setConfirmAll] = React.useState(false);
     const active = jobs.filter(isCancelable);
@@ -61,6 +63,15 @@ export default function DownloadsView() {
                     {jobs.length} Download(s)
                 </p>
                 <div className="flex gap-2">
+                    <button
+                        type="button"
+                        title="Download the failed chapters again"
+                        disabled={failed.length === 0}
+                        onClick={retryFailed}
+                        className="rounded border border-zinc-300 px-2 py-1 text-xs text-zinc-600 hover:border-zinc-400 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-600 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:text-zinc-100"
+                    >
+                        Retry failed
+                    </button>
                     <button
                         type="button"
                         title="Clear the failed downloads from the list"

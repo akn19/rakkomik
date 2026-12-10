@@ -324,6 +324,20 @@ export function clearFailedDownloads() {
     return cleared;
 }
 
+/**
+ * Queue the chapters of the downloads that failed again: their new jobs take the place of the failed ones in the list.
+ * Throws, with nothing queued, when the manga directory is not set.
+ * @returns {number} how many were queued
+ */
+export function retryFailedDownloads() {
+    const manager = getEngine().DownloadManager;
+    const failed = trackJobs(manager).jobs.filter((job) => job.status === 'failed');
+    for (const job of failed) {
+        manager.addDownload(job.chapter);
+    }
+    return failed.length;
+}
+
 export function subscribeDownloads(listener) {
     let manager = null;
     try {

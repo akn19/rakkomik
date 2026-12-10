@@ -472,3 +472,58 @@ describe('downloads view for the keyboard and the screen reader', () => {
         expect(screen.getByRole('list').querySelectorAll('li')).toHaveLength(1);
     });
 });
+
+describe('downloading the failed chapters again in the view', () => {
+    const retryButton = () => screen.getByRole('button', { name: 'Retry failed' });
+    const toast = (text) => screen.getByText(text).closest('.pointer-events-auto');
+
+    it.each([
+        ['there are no downloads', []],
+        ['no download failed', [{ status: 'downloading' }, { status: 'queued' }]],
+    ])('should not offer to retry when %s', (_, fields) => {
+        queued(...fields.map((entry, index) => job(`Chapter ${index + 1}`, entry)));
+        renderWithProviders(<DownloadsView />, { selection: false });
+        expect(retryButton().disabled).toBe(true);
+        expect(retryButton().title).toBe('Download the failed chapters again');
+    });
+
+    it('should queue the failed chapters again without asking, in the place of their failed jobs', () => {
+        const [failed, running, broken] = queued(
+            job('Chapter 1', { status: 'failed', errors: [new Error('HTTP 429')] }),
+            job('Chapter 2', { status: 'downloading' }),
+            job('Chapter 3', { status: 'failed' }),
+        );
+        renderWithProviders(<DownloadsView />, { selection: false });
+        fireEvent.click(retryButton());
+        expect(screen.queryByText('Download again?')).toBeNull();
+        expect(engine.DownloadManager.addDownload.mock.calls.map(([chapter]) => chapter)).toEqual([
+            failed.chapter,
+            broken.chapter,
+        ]);
+        expect(toast('Queued 2 failed download(s) again.').className).toMatch(/green/);
+        // the retries took the place of the failed jobs: nothing failed is left, and nothing was added twice
+        expect(screen.getByText('3 Download(s)')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: 'Failed' })).toBeNull();
+        expect(retryButton().disabled).toBe(true);
+        expect(running.status).toBe('downloading');
+    });
+
+    it('should say why nothing was queued again, and keep the failed downloads', () => {
+        queued(job('Chapter 1', { status: 'failed' }), job('Chapter 2', { status: 'failed' }));
+        engine.DownloadManager.addDownload.mockImplementationOnce(() => {
+            throw new Error(
+                'Set the manga directory in the settings first: the downloads are stored there.',
+            );
+        });
+        renderWithProviders(<DownloadsView />, { selection: false });
+        fireEvent.click(retryButton());
+        expect(
+            toast(
+                'Nothing was downloaded again: Set the manga directory in the settings first: the downloads are stored there.',
+            ).className,
+        ).toMatch(/red/);
+        expect(engine.DownloadManager.addDownload).toHaveBeenCalledTimes(1);
+        expect(screen.getAllByRole('button', { name: 'Failed' })).toHaveLength(2);
+        expect(retryButton().disabled).toBe(false);
+    });
+});
