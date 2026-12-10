@@ -74,12 +74,13 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.tools }}
       # builds the web part first, which every installer carries, then the installers of this platform (of the half of
-      # them that `target` names)
+      # them that `target` names). `pnpm exec` runs the script, because the Windows packager looks for
+      # `innosetup-compiler` in node_modules/.bin, which only pnpm puts on the PATH
       - name: Build (app)
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: pnpm run build:web && node build-app.js $TARGET
+        run: pnpm run build:web && pnpm exec node build-app.js $TARGET
       # Ubuntu 24.04 keeps unprivileged processes from making user namespaces, which the sandbox of Chromium needs
       # (the setuid helper of the package is not owned by root here)
       - name: Let Chromium make its sandbox (Linux)
