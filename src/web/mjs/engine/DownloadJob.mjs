@@ -9,6 +9,30 @@ export function hasMangaDirectory() {
     return typeof directory === 'string' && directory.trim() !== '';
 }
 
+// a page that does not come within this time fails the job: a stalled connection must not hold the place of the job
+const PAGE_TIMEOUT = 120000;
+// the statuses of a server that may well have the page a moment later (busy, rate limited, or a gateway between that failed)
+const RETRY_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+// the pauses before a page is asked for again; a page that fails once more after the last one fails the job
+const RETRY_DELAYS = [1000, 2000, 4000];
+// a server that asks for a longer pause (Retry-After) is not waited for: the job fails, and can be downloaded again later
+const MAX_RETRY_AFTER = 60000;
+
+/**
+ * The pause that the server asks for in the Retry-After header of its answer, in milliseconds (seconds or an HTTP date).
+ */
+export function retryAfterOf(response) {
+    const value = response.headers && response.headers.get && response.headers.get('retry-after');
+    if (!value) {
+        return undefined;
+    }
+    if (/^\s*\d+\s*$/.test(value)) {
+        return Number(value) * 1000;
+    }
+    const date = Date.parse(value);
+    return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
 const events = {
     updated: 'updated',
 };
@@ -172,6 +196,79 @@ export default class DownloadJob extends EventTarget {
         return new Promise((resolve) => setTimeout(resolve, delay));
     }
 
+    /**
+     * A pause that ends at once, with the reason of the signal, when the job is canceled or another page failed.
+     */
+    _pause(delay, signal) {
+        signal.throwIfAborted();
+        return new Promise((resolve, reject) => {
+            const stop = () => {
+                clearTimeout(timer);
+                reject(signal.reason);
+            };
+            const timer = setTimeout(() => {
+                signal.removeEventListener('abort', stop);
+                resolve();
+            }, delay);
+            signal.addEventListener('abort', stop, { once: true });
+        });
+    }
+
+    /**
+     * The pause before a page that was answered with this status is asked for again, or nothing when it is not asked for again.
+     */
+    _retryDelay(response, attempt) {
+        if (!RETRY_STATUSES.has(response.status) || attempt >= RETRY_DELAYS.length) {
+            return undefined;
+        }
+        const asked = retryAfterOf(response);
+        if (asked > MAX_RETRY_AFTER) {
+            return undefined;
+        }
+        return Math.max(RETRY_DELAYS[attempt], asked || 0);
+    }
+
+    /**
+     * Request a page. A page that fails for a moment (the connection broke, or the server is busy or rate limited) is asked
+     * for again after a pause, a few times; one that did not answer within the timeout, or that the server does not have, is not.
+     */
+    async _fetchPage(page, signal) {
+        for (let attempt = 0; ; attempt++) {
+            const timeout = AbortSignal.timeout(PAGE_TIMEOUT);
+            let response;
+            try {
+                response = await fetch(page, {
+                    ...this.requestOptions,
+                    signal: AbortSignal.any([signal, timeout]),
+                });
+            } catch (error) {
+                // stopped by the job, or no answer within the timeout: the page is not asked for again
+                if (signal.aborted || timeout.aborted || attempt >= RETRY_DELAYS.length) {
+                    throw error;
+                }
+                await this._pause(RETRY_DELAYS[attempt], signal);
+                continue;
+            }
+            if (response.status !== 200) {
+                const delay = this._retryDelay(response, attempt);
+                if (delay !== undefined) {
+                    // the answer is not read: the connection is free for the next request
+                    if (response.body && typeof response.body.cancel === 'function') {
+                        response.body.cancel().catch(() => undefined);
+                    }
+                    await this._pause(delay, signal);
+                    continue;
+                }
+                if (!Engine.Settings.ignoreErrorOnDownload.value) {
+                    throw new Error(
+                        `Page "${page}" returned status: ${response.status} - ${response.statusText}`,
+                    );
+                }
+            }
+            return response;
+        }
+    }
+
     async _downloadPages(pages, directory, callback) {
         // the requests of the pages share one signal: when a page fails, or the job is canceled, the others are stopped
         const abort = this._abort || new AbortController();
@@ -208,17 +305,7 @@ export default class DownloadJob extends EventTarget {
             await this._wait(this.throttle);
             // the job was canceled: the pages that are left are not requested
             signal.throwIfAborted();
-            // NOTE: bounded per-page timeout — a stalled connection must fail
-            // the job instead of leaking activeCount and starving the queue.
-            const response = await fetch(page, {
-                ...this.requestOptions,
-                signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
-            });
-            if (response.status !== 200 && !Engine.Settings.ignoreErrorOnDownload.value) {
-                throw new Error(
-                    `Page "${page}" returned status: ${response.status} - ${response.statusText}`,
-                );
-            }
+            const response = await this._fetchPage(page, signal);
             result.push(await response.blob());
             signal.throwIfAborted();
             this.setProgress(this.progress + (pages.length ? 100 / pages.length : 0));
@@ -233,16 +320,7 @@ export default class DownloadJob extends EventTarget {
             await this._wait(index * throttle);
             // a page that comes after a failed one is not requested, and one that is on its way is stopped
             signal.throwIfAborted();
-            // NOTE: bounded per-page timeout — see _downloadPagesSequential.
-            const response = await fetch(page, {
-                ...this.requestOptions,
-                signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
-            });
-            if (response.status !== 200 && !Engine.Settings.ignoreErrorOnDownload.value) {
-                throw new Error(
-                    `Page "${page}" returned status: ${response.status} - ${response.statusText}`,
-                );
-            }
+            const response = await this._fetchPage(page, signal);
             // the job has failed already: its progress is not moved on, and nobody is told
             signal.throwIfAborted();
             this.setProgress(this.progress + (pages.length ? 100 / pages.length : 0));

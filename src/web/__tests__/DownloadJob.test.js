@@ -753,6 +753,223 @@ describe('the pages of a chapter that already failed', () => {
     });
 });
 
+describe('pages that fail for a moment', () => {
+    function failures() {
+        return vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    }
+
+    // a page that is answered by the given answers one after the other (the last one stays), the others at once
+    function flaky(page, ...answers) {
+        let count = 0;
+        return stubFetch((url) => {
+            if (url !== page) {
+                return answer();
+            }
+            const next = answers[Math.min(count++, answers.length - 1)];
+            if (next instanceof Error) {
+                throw next;
+            }
+            return typeof next === 'number' ? answer(next) : next;
+        });
+    }
+
+    function requestsOf(fetch, page) {
+        return fetch.mock.calls.filter(([url]) => url === page).length;
+    }
+
+    function withRetryAfter(status, value) {
+        return { ...answer(status), headers: new Headers({ 'retry-after': value }) };
+    }
+
+    describe.each(MODES)('with the pages loaded %s', (name, sequential) => {
+        it.each([408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524])(
+            'should ask again for a page that was answered with the status %i, and complete',
+            async (status) => {
+                mode(sequential);
+                const fetch = flaky(PAGES[1], status, status, 200);
+                const job = new DownloadJob(createChapter());
+                const callback = await run(job);
+                expect(requestsOf(fetch, PAGES[1])).toBe(3);
+                expect(requestsOf(fetch, PAGES[0])).toBe(1);
+                expect(job.status).toBe('completed');
+                expect(job.errors).toEqual([]);
+                expect(job.progress).toBe(100);
+                const saved = Engine.Storage.saveChapterPages.mock.calls[0][1];
+                expect(saved).toHaveLength(3);
+                expect(callback).toHaveBeenCalledTimes(1);
+            },
+        );
+
+        it('should ask again for a page whose connection broke, and complete', async () => {
+            mode(sequential);
+            const fetch = flaky(PAGES[0], new TypeError('Failed to fetch'), 200);
+            const job = new DownloadJob(createChapter());
+            await run(job);
+            expect(requestsOf(fetch, PAGES[0])).toBe(2);
+            expect(job.status).toBe('completed');
+        });
+
+        it('should give up after three more tries, and fail with the last status', async () => {
+            mode(sequential);
+            failures();
+            const fetch = flaky(PAGES[0], 503);
+            const job = new DownloadJob(createChapter({ pages: [PAGES[0]] }));
+            const callback = await run(job);
+            expect(requestsOf(fetch, PAGES[0])).toBe(4);
+            expect(job.status).toBe('failed');
+            expect(job.errors).toHaveLength(1);
+            expect(job.errors[0].message).toContain('503');
+            expect(callback).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([204, 403, 404, 410])(
+            'should not ask again for a page that was answered with the status %i',
+            async (status) => {
+                mode(sequential);
+                failures();
+                const fetch = flaky(PAGES[0], status, 200);
+                const job = new DownloadJob(createChapter({ pages: [PAGES[0]] }));
+                await run(job);
+                expect(requestsOf(fetch, PAGES[0])).toBe(1);
+                expect(job.status).toBe('failed');
+                expect(job.errors[0].message).toContain(`${status}`);
+            },
+        );
+    });
+
+    it('should wait longer between the tries, one, two and four seconds', async () => {
+        failures();
+        const fetch = flaky(PAGES[0], 503);
+        const job = new DownloadJob(createChapter({ pages: [PAGES[0]] }));
+        job.downloadPages('', vi.fn());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requestsOf(fetch, PAGES[0])).toBe(1);
+        for (const [pause, count] of [
+            [1000, 2],
+            [2000, 3],
+            [4000, 4],
+        ]) {
+            await vi.advanceTimersByTimeAsync(pause - 1);
+            expect(requestsOf(fetch, PAGES[0])).toBe(count - 1);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(requestsOf(fetch, PAGES[0])).toBe(count);
+        }
+        await vi.runAllTimersAsync();
+        expect(requestsOf(fetch, PAGES[0])).toBe(4);
+        expect(job.status).toBe('failed');
+    });
+
+    it('should wait the time that the server asks for, in seconds or as a date', async () => {
+        const fetch = flaky(PAGES[0], withRetryAfter(429, '5'), 200);
+        const job = new DownloadJob(createChapter({ pages: [PAGES[0]] }));
+        job.downloadPages('', vi.fn());
+        await vi.advanceTimersByTimeAsync(4900);
+        expect(requestsOf(fetch, PAGES[0])).toBe(1);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(requestsOf(fetch, PAGES[0])).toBe(2);
+        await vi.runAllTimersAsync();
+        expect(job.status).toBe('completed');
+
+        const at = new Date(Date.now() + 10000).toUTCString();
+        const dated = flaky(PAGES[0], withRetryAfter(503, at), 200);
+        const second = new DownloadJob(createChapter({ pages: [PAGES[0]] }));
+        second.downloadPages('', vi.fn());
+        await vi.advanceTimersByTimeAsync(9000);
+        expect(requestsOf(dated, PAGES[0])).toBe(1);
+        await vi.advanceTimersByTimeAsync(1100);
+        expect(requestsOf(dated, PAGES[0])).toBe(2);
+    });
+
+    it('should not wait for a server that asks for more than a minute, and fail at once', async () => {
+        failures();
+        const fetch = flaky(PAGES[0], withRetryAfter(429, '120'), 200);
+        const job = new DownloadJob(createChapter({ pages: [PAGES[0]] }));
+        await run(job);
+        expect(requestsOf(fetch, PAGES[0])).toBe(1);
+        expect(job.status).toBe('failed');
+        expect(job.errors[0].message).toContain('429');
+    });
+
+    it('should not ask again for a page that did not answer within the timeout', async () => {
+        failures();
+        const stalled = new Error('The operation was aborted due to timeout');
+        const fetch = stubFetch(
+            (url, options) =>
+                new Promise((resolve, reject) => {
+                    options.signal.addEventListener('abort', () => reject(stalled));
+                }),
+        );
+        const job = new DownloadJob(createChapter({ pages: [PAGES[0]] }));
+        job.downloadPages('', vi.fn());
+        await vi.advanceTimersByTimeAsync(0);
+        timeouts[0].controller.abort();
+        await vi.runAllTimersAsync();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(job.status).toBe('failed');
+        expect(job.errors).toEqual([stalled]);
+    });
+
+    it('should stop waiting to ask again when the job is canceled, and ask no more', async () => {
+        const fetch = flaky(PAGES[0], 503);
+        const chapter = createChapter({ pages: [PAGES[0]] });
+        const job = new DownloadJob(chapter);
+        const callback = vi.fn();
+        job.downloadPages('', callback);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(requestsOf(fetch, PAGES[0])).toBe(1);
+        expect(job.cancel()).toBe(true);
+        await vi.runAllTimersAsync();
+        expect(requestsOf(fetch, PAGES[0])).toBe(1);
+        expect(job.status).toBe('canceled');
+        expect(job.errors).toEqual([]);
+        expect(callback).toHaveBeenCalledTimes(1);
+        expect(Engine.Storage.saveChapterPages).not.toHaveBeenCalled();
+    });
+
+    it('should stop the pages that wait to be asked again when another page fails for good', async () => {
+        failures();
+        const fetch = stubFetch((url) => answer(url === PAGES[0] ? 503 : 404));
+        const job = new DownloadJob(createChapter({ pages: [PAGES[0], PAGES[1]] }));
+        await run(job);
+        expect(requestsOf(fetch, PAGES[0])).toBe(1);
+        expect(job.errors).toHaveLength(1);
+        expect(job.errors[0].message).toContain('404');
+    });
+
+    it('should leave the answer of a server unread when the page is asked for again', async () => {
+        const cancel = vi.fn(async () => undefined);
+        const busy = { ...answer(503), body: { cancel } };
+        flaky(PAGES[0], busy, 200);
+        const job = new DownloadJob(createChapter({ pages: [PAGES[0]] }));
+        await run(job);
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(job.status).toBe('completed');
+    });
+});
+
+describe('the pause that a server asks for', () => {
+    let retryAfterOf = null;
+
+    beforeAll(async () => {
+        ({ retryAfterOf } = await import('../mjs/engine/DownloadJob.mjs'));
+    });
+
+    const of = (value) =>
+        retryAfterOf({ headers: new Headers(value ? { 'retry-after': value } : {}) });
+
+    it('should read seconds and dates, and nothing else', () => {
+        // an HTTP date has no milliseconds
+        vi.setSystemTime(new Date('2026-12-10T08:00:00.000Z'));
+        expect(of('5')).toBe(5000);
+        expect(of(' 0 ')).toBe(0);
+        expect(of(new Date(Date.now() + 30000).toUTCString())).toBe(30000);
+        expect(of(new Date(Date.now() - 30000).toUTCString())).toBe(0);
+        expect(of('soon')).toBeUndefined();
+        expect(of(undefined)).toBeUndefined();
+        expect(retryAfterOf({})).toBeUndefined();
+    });
+});
+
 describe('canceling a job', () => {
     // a request that is answered when the test says so, and ends with the error of an abort when its signal is aborted
     function controlledFetch() {
