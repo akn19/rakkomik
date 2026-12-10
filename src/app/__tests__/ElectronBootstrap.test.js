@@ -1461,18 +1461,24 @@ describe('ElectronBootstrap', () => {
             expect(electron.Notification).not.toHaveBeenCalled();
         });
 
-        it('should bring the window back when the notification is clicked, out of the minimized state', async () => {
-            await launch();
-            const win = mainWindow();
-            Object.assign(win, { focused: false, minimized: true });
-            show();
-            win.show.mockClear();
-            world.notifications[0].emit('click');
-            expect(win.restore).toHaveBeenCalledTimes(1);
-            expect(win.show).toHaveBeenCalledTimes(1);
-            expect(win.focus).toHaveBeenCalledTimes(1);
-            expect(electron.app.dock.show).not.toHaveBeenCalled();
-        });
+        // the dock is a thing of macOS only (see the next test), so the system is set: the tests run on macOS too
+        it.each(['linux', 'win32'])(
+            'should bring the window back when the notification is clicked, out of the minimized state (%s)',
+            async (platform) => {
+                await withPlatform(platform, async () => {
+                    await launch();
+                    const win = mainWindow();
+                    Object.assign(win, { focused: false, minimized: true });
+                    show();
+                    win.show.mockClear();
+                    world.notifications[0].emit('click');
+                    expect(win.restore).toHaveBeenCalledTimes(1);
+                    expect(win.show).toHaveBeenCalledTimes(1);
+                    expect(win.focus).toHaveBeenCalledTimes(1);
+                    expect(electron.app.dock.show).not.toHaveBeenCalled();
+                });
+            },
+        );
 
         it('should bring the window back out of the tray and into the dock of macOS', async () => {
             await withPlatform('darwin', async () => {
