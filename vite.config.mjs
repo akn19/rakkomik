@@ -68,5 +68,8 @@ export default ({ mode }) => ({
         // in lib mode; for this local-disk app that is acceptable (no network,
         // parsed once). Keep emitted files, if any, next to the bundle.
         assetsInlineLimit: 0,
+        // the licences of the packages in the bundle (React, TanStack, Lucide, ...), which ask to go with every copy: the
+        // minifier drops their comments, so they are written next to the bundle and shipped with it
+        license: { fileName: 'LICENSES.md' },
     },
 });

@@ -160,8 +160,8 @@ The packages hold what the application loads, and are as small as that allows:
   files of pnpm and without what the packages ship for their developers (typings, source maps, TypeScript sources,
   documentation, tests, examples, tool configuration). The licence files of the packages stay. The archive is a third
   of the size that packing `src/app` as it is would give.
-- Of the Electron archive, the licence texts and its `version` file are dropped on every platform, and so are the
-  parts that the application never loads: `chrome_crashpad_handler` on Linux (the application does not start the
+- Of the Electron archive, its `version` file is dropped on every platform, and so are the parts that the application
+  never loads: `chrome_crashpad_handler` on Linux (the application does not start the
   crash reporter, so the handler process is never spawned) and `dxcompiler.dll` with `dxil.dll` on Windows (the
   DirectX shader compiler of WebGPU, 27 MB; neither the interface nor a connector uses WebGPU, and a page that asks
   for it gets the compiler of the system instead). The table `NOT_SHIPPED` in `build-app.js` lists them. What stays

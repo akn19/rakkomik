@@ -496,7 +496,7 @@ describe('the steps that every packager shares', () => {
         const target = path.join('build', 'staging');
 
         // the archive of Electron holds the licence texts and its version next to the application, and on Linux the
-        // handler of the crash reporter; the packagers ship none of them
+        // handler of the crash reporter; the packagers ship the licence texts (their licences ask for it), not the others
         function extractor(packager) {
             const extracted = [];
             packager._extractArchive = async (zip, directory) => {
@@ -539,12 +539,17 @@ describe('the steps that every packager shares', () => {
             expect(extracted).toEqual([[archive, target]]);
         });
 
-        it('should drop the files of the archive that are not part of the package, the crash handler of Linux included', async () => {
+        it('should drop the files of the archive that are not part of the package, the crash handler of Linux included, and keep the licence texts', async () => {
             write(archive, 'cached bytes');
             const { packager } = shared();
             extractor(packager);
             await packager._downloadElectron('44.7.0', 'linux-x64', target);
-            expect(fs.readdirSync(target).sort()).toEqual(['electron', 'libffmpeg.so']);
+            expect(fs.readdirSync(target).sort()).toEqual([
+                'LICENSE',
+                'LICENSES.chromium.html',
+                'electron',
+                'libffmpeg.so',
+            ]);
         });
 
         it('should drop the shader compiler of WebGPU from the archive of Windows, and nothing that the application loads', async () => {
@@ -569,6 +574,7 @@ describe('the steps that every packager shares', () => {
             await packager._downloadElectron('44.7.0', 'win32-x64', target);
             // the crash handler is only dropped on Linux: on Windows it is part of the executable, the file here is made up
             expect(fs.readdirSync(target).sort()).toEqual([
+                'LICENSE',
                 'chrome_crashpad_handler',
                 'd3dcompiler_47.dll',
                 'electron.exe',
@@ -578,17 +584,25 @@ describe('the steps that every packager shares', () => {
             ]);
         });
 
-        it('should drop only the licence texts and the version from the archive of macOS', async () => {
+        it('should drop only the version from the archive of macOS, and move the licence texts into the application', async () => {
             write(path.join('redist', 'electron-v44.7.0-darwin-arm64.zip'), 'cached bytes');
             const { packager } = shared();
+            const resources = path.join(target, 'Electron.app', 'Contents', 'Resources');
             packager._extractArchive = async (zip, directory) => {
-                fs.mkdirSync(path.join(directory, 'Electron.app'));
+                fs.mkdirSync(path.join(directory, 'Electron.app', 'Contents', 'Resources'), {
+                    recursive: true,
+                });
                 for (const name of ['version', 'LICENSE', 'LICENSES.chromium.html']) {
                     fs.writeFileSync(path.join(directory, name), name);
                 }
             };
             await packager._downloadElectron('44.7.0', 'darwin-arm64', target);
+            // the disk image shows the folder: only the application is in it
             expect(fs.readdirSync(target)).toEqual(['Electron.app']);
+            expect(fs.readdirSync(resources).sort()).toEqual(['LICENSE', 'LICENSES.chromium.html']);
+            expect(fs.readFileSync(path.join(resources, 'LICENSES.chromium.html'), 'utf8')).toBe(
+                'LICENSES.chromium.html',
+            );
         });
 
         it('should not extract anything when the download fails', async () => {

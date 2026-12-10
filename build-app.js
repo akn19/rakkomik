@@ -15,11 +15,11 @@ const {
 const { packApp } = require('./scripts/pack-app');
 const config = require('./build-app.config');
 
-// The files of the Electron archive that the packages do not ship: the licence texts and the version of the archive on
-// every platform, and the parts of Electron that the application never loads (docs/development.md, "What the packages
-// leave out"). What a package does load stays, the fallbacks of the GPU included (SwiftShader, Vulkan, the locales).
+// The files of the Electron archive that the packages do not ship: the version of the archive on every platform, and the
+// parts of Electron that the application never loads (docs/development.md, "What the packages leave out"). What a package
+// does load stays, the fallbacks of the GPU included (SwiftShader, Vulkan, the locales).
 const NOT_SHIPPED = {
-    all: ['version', 'LICENSE', 'LICENSES.chromium.html'],
+    all: ['version'],
     // the crash reporter is never started (`crashReporter.start`), so the handler process has nothing to do
     linux: ['chrome_crashpad_handler'],
     // the DirectX shader compiler is loaded for WebGPU only, which neither the interface nor a connector uses; a page
@@ -27,6 +27,11 @@ const NOT_SHIPPED = {
     win32: ['dxcompiler.dll', 'dxil.dll'],
     darwin: [],
 };
+
+// The licence texts of Electron and of Chromium with its parts (ffmpeg among them, LGPL): their licences ask that they go
+// with every copy, so every package ships them. They stay next to the executable, but on macOS they go into the bundle of
+// the application, which is all that the disk image shows.
+const LICENCES = ['LICENSE', 'LICENSES.chromium.html'];
 
 // Electron fuses (build-time hardening of the shipped binary): the application cannot be
 // turned into a Node runtime (ELECTRON_RUN_AS_NODE, NODE_OPTIONS, --inspect) and only loads
@@ -195,6 +200,12 @@ class ElectronPackager {
         await this._extractArchive(file, directory);
         for (const name of [...NOT_SHIPPED.all, ...NOT_SHIPPED[platform.split('-')[0]]]) {
             await fs.promises.rm(path.join(directory, name), { recursive: true, force: true });
+        }
+        if (platform.startsWith('darwin')) {
+            const resources = path.join(directory, 'Electron.app', 'Contents', 'Resources');
+            for (const name of LICENCES) {
+                await fs.promises.rename(path.join(directory, name), path.join(resources, name));
+            }
         }
     }
 
