@@ -94,19 +94,7 @@ export default class Manga extends EventTarget {
                     : this._getUpdatedChaptersFromWebsite();
             })
             .then(() => {
-                for (let existingChapterTitle in this.existingChapters) {
-                    if (!this.isChapterFileCached(existingChapterTitle)) {
-                        this.chapterCache.push(
-                            new Chapter(
-                                this,
-                                existingChapterTitle,
-                                existingChapterTitle,
-                                undefined,
-                                statusDefinitions.offline,
-                            ),
-                        );
-                    }
-                }
+                this._addOfflineChapters();
                 callback(null, this.chapterCache);
             })
             .catch((error) => {
@@ -114,6 +102,65 @@ export default class Manga extends EventTarget {
                 console.warn('getChapters', error);
                 return callback(error, this.chapterCache);
             });
+    }
+
+    /**
+     * Get the chapters from the website again, also when they were got before (getChapters asks the website only once).
+     * A chapter that was known already stays the same object, with its status (one that is queued or downloading is not
+     * offered again); the new ones join it. When the website cannot be reached, the chapters that were got before stay, and
+     * the error is handed over with them.
+     */
+    refreshChapters(callback) {
+        Engine.Storage.getExistingChapterTitles(this)
+            .catch(() => {
+                // the manga directory may not exist yet
+                return Promise.resolve([]);
+            })
+            .then((existingChapterTitles) => {
+                this.existingChapters = existingChapterTitles;
+                return this._getChaptersFromWebsite();
+            })
+            .then((chapters) => {
+                const known = new Map(
+                    this.chapterCache
+                        .filter((chapter) => chapter.status !== statusDefinitions.offline)
+                        .map((chapter) => [String(chapter.id), chapter]),
+                );
+                this.chapterCache = chapters.map((chapter) => {
+                    const same = known.get(String(chapter.id));
+                    if (!same) {
+                        return chapter;
+                    }
+                    same.updateStatus();
+                    return same;
+                });
+                this._addOfflineChapters();
+                callback(null, this.chapterCache);
+            })
+            .catch((error) => {
+                console.warn('refreshChapters', error);
+                this._getUpdatedChaptersFromCache();
+                callback(error, this.chapterCache);
+            });
+    }
+
+    /**
+     * The files of the directory of the manga that are no chapter of the website, as chapters that cannot be downloaded.
+     */
+    _addOfflineChapters() {
+        for (let existingChapterTitle in this.existingChapters) {
+            if (!this.isChapterFileCached(existingChapterTitle)) {
+                this.chapterCache.push(
+                    new Chapter(
+                        this,
+                        existingChapterTitle,
+                        existingChapterTitle,
+                        undefined,
+                        statusDefinitions.offline,
+                    ),
+                );
+            }
+        }
     }
 
     /**
@@ -132,6 +179,22 @@ export default class Manga extends EventTarget {
      *
      */
     _getUpdatedChaptersFromWebsite() {
+        return this._getChaptersFromWebsite()
+            .then((chapters) => {
+                this.chapterCache = chapters;
+                return Promise.resolve(this.chapterCache);
+            })
+            .catch((error) => {
+                // TODO: remove log ... ?
+                console.warn('_getUpdatedChaptersFromWebsite', error);
+                return Promise.resolve(this.chapterCache || []);
+            });
+    }
+
+    /**
+     * The chapters of the website, as new chapters of the manga (fails with the error of the website).
+     */
+    _getChaptersFromWebsite() {
         return this.connector
             .initialize()
             .then(() => {
@@ -148,7 +211,7 @@ export default class Manga extends EventTarget {
             .then((chapters) => {
                 let chapterFormat = Engine.Settings.chapterTitleFormat.value;
                 // de-serialize chapters into objects
-                this.chapterCache = chapters.map((chapter) => {
+                return chapters.map((chapter) => {
                     return new Chapter(
                         this,
                         chapter.id,
@@ -160,12 +223,6 @@ export default class Manga extends EventTarget {
                         chapter.language,
                     );
                 });
-                return Promise.resolve(this.chapterCache);
-            })
-            .catch((error) => {
-                // TODO: remove log ... ?
-                console.warn('_getUpdatedChaptersFromWebsite', error);
-                return Promise.resolve(this.chapterCache || []);
             });
     }
 

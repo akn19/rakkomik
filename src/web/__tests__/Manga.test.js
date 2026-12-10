@@ -404,6 +404,95 @@ describe('the chapters of a manga', () => {
     });
 });
 
+describe('getting the chapters of a manga again', () => {
+    function refresh(manga) {
+        return new Promise((resolve) =>
+            manga.refreshChapters((error, chapters) => resolve({ error, chapters })),
+        );
+    }
+
+    const THREE = { id: '/chapter/3', title: 'Chapter 3', language: 'en' };
+
+    it('should ask the website again, which getChapters does only once, and add the new chapters', async () => {
+        const site = createSite([ONE]);
+        const manga = createManga(site);
+        await listChapters(manga);
+        site._getChapters.mockResolvedValue([THREE, TWO, ONE]);
+        expect(summary((await listChapters(manga)).chapters)).toEqual([
+            ['/chapter/1', 'Chapter 1', 'available'],
+        ]);
+
+        const { error, chapters } = await refresh(manga);
+        expect(error).toBeNull();
+        expect(chapters).toBe(manga.chapterCache);
+        expect(summary(chapters)).toEqual([
+            ['/chapter/3', 'Chapter 3', 'available'],
+            ['/chapter/2', 'Chapter 2', 'available'],
+            ['/chapter/1', 'Chapter 1', 'available'],
+        ]);
+        expect(site._getChapters).toHaveBeenCalledTimes(2);
+        // getChapters hands out the new list from now on
+        expect((await listChapters(manga)).chapters).toBe(chapters);
+    });
+
+    it('should keep the chapters that were known as the same objects, with the status of their download', async () => {
+        const site = createSite([TWO, ONE]);
+        const manga = createManga(site);
+        const [two, one] = (await listChapters(manga)).chapters;
+        two.setStatus('queued');
+        one.setStatus('failed');
+        site._getChapters.mockResolvedValue([THREE, TWO, ONE]);
+        const { chapters } = await refresh(manga);
+        expect(chapters[1]).toBe(two);
+        expect(chapters[2]).toBe(one);
+        expect(summary(chapters)).toEqual([
+            ['/chapter/3', 'Chapter 3', 'available'],
+            ['/chapter/2', 'Chapter 2', 'queued'],
+            ['/chapter/1', 'Chapter 1', 'failed'],
+        ]);
+    });
+
+    it('should know a known chapter by its id when the website hands out a number', async () => {
+        const site = createSite([{ id: 7, title: 'Chapter 7' }]);
+        const manga = createManga(site);
+        const [seven] = (await listChapters(manga)).chapters;
+        site._getChapters.mockResolvedValue([{ id: '7', title: 'Chapter 7' }]);
+        expect((await refresh(manga)).chapters[0]).toBe(seven);
+    });
+
+    it('should see the files that were downloaded in the meantime, and leave out the chapters the website dropped', async () => {
+        const site = createSite([TWO, ONE]);
+        const manga = createManga(site);
+        await listChapters(manga);
+        engine.Storage.existingChapters = directoryListing('Chapter 2.cbz', 'Extra.cbz');
+        site._getChapters.mockResolvedValue([TWO]);
+        const { chapters } = await refresh(manga);
+        expect(summary(chapters)).toEqual([
+            ['/chapter/2', 'Chapter 2', 'completed'],
+            ['Extra.cbz', 'Extra.cbz', 'offline'],
+        ]);
+    });
+
+    it('should keep the chapters that were got before, and hand over the error, when the website cannot be reached', async () => {
+        const site = createSite([TWO, ONE]);
+        const manga = createManga(site);
+        const before = (await listChapters(manga)).chapters.slice();
+        const failure = new Error('HTTP 503');
+        site._getChapters.mockRejectedValue(failure);
+        const { error, chapters } = await refresh(manga);
+        expect(error).toBe(failure);
+        expect(chapters).toEqual(before);
+        expect(manga.chapterCache).toBe(chapters);
+    });
+
+    it('should get the chapters of a manga that had none yet', async () => {
+        const manga = createManga(createSite([ONE]));
+        const { error, chapters } = await refresh(manga);
+        expect(error).toBeNull();
+        expect(summary(chapters)).toEqual([['/chapter/1', 'Chapter 1', 'available']]);
+    });
+});
+
 describe('the title of a chapter', () => {
     // the patterns of the connectors are what the formats are meant for
     function format(title, pattern, { manga = 'One Piece', connector = 'Site' } = {}) {

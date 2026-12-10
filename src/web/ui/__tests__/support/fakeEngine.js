@@ -36,6 +36,9 @@ export function addManga(connector, fields = {}) {
         ...fields,
     };
     manga.getChapters = fields.getChapters || vi.fn((callback) => callback(null, manga.chapters));
+    // the engine asks the website again; the fake hands out the same chapters
+    manga.refreshChapters =
+        fields.refreshChapters || vi.fn((callback) => callback(null, manga.chapters));
     connector.mangas.push(manga);
     return manga;
 }

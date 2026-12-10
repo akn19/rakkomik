@@ -1,7 +1,8 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import BookmarksView from '../views/BookmarksView.jsx';
-import { addManga, createConnector, installEngine } from './support/fakeEngine.js';
+import { addChapter, addManga, createConnector, installEngine } from './support/fakeEngine.js';
 import { renderWithProviders } from './support/render.jsx';
+import { queryClient } from '../queries.js';
 
 let engine = null;
 let site = null;
@@ -171,5 +172,181 @@ describe('bookmarks view for the screen reader', () => {
         expect(screen.getByRole('list').querySelectorAll('li')).toHaveLength(2);
         expect(screen.getByRole('button', { name: 'Remove Berserk' }).textContent).toBe('Remove');
         expect(screen.getByRole('button', { name: 'Remove Akira' })).toBeTruthy();
+    });
+});
+
+describe('checking the bookmarks for new chapters', () => {
+    const checkButton = () => screen.getByRole('button', { name: 'Check for new chapters' });
+    const allButton = () => screen.getByRole('button', { name: 'Download all new' });
+    const toast = (text) => screen.getByText(text).closest('.pointer-events-auto');
+    const rowOf = (title) => screen.getByText(title).closest('li');
+    // the line of the view that says what the check found (the toasts are statuses as well)
+    const summary = () =>
+        within(screen.getByRole('heading', { level: 1 }).parentElement).getByRole('status')
+            .textContent;
+
+    // a bookmarked manga with chapters of the given statuses
+    function bookmarkWith(title, statuses, connector = site) {
+        const manga = bookmark(title, connector);
+        statuses.forEach((status, index) =>
+            addChapter(manga, { title: `${title} ${index + 1}`, status }),
+        );
+        return manga;
+    }
+
+    // what DownloadManager.addDownload does to the chapter of a job: the status changes in place, the document is told
+    function queueLikeTheEngine(chapter) {
+        chapter.status = 'queued';
+        document.dispatchEvent(new CustomEvent('onChapterStatusChanged', { detail: chapter }));
+    }
+
+    async function check() {
+        await act(async () => fireEvent.click(checkButton()));
+    }
+
+    it('should only show the number of bookmarks before a check, and offer nothing to download', () => {
+        bookmarkWith('Berserk', ['available']);
+        renderWithProviders(<BookmarksView />, { selection: false });
+        expect(summary()).toBe('1 Bookmark(s)');
+        expect(checkButton().disabled).toBe(false);
+        expect(allButton().disabled).toBe(true);
+        expect(screen.queryByText(/^\d+ new$/)).toBeNull();
+    });
+
+    it('should ask the website of every bookmark again, and show what is new and what is up to date', async () => {
+        const berserk = bookmarkWith('Berserk', ['completed', 'available', 'available']);
+        const other = createConnector({ id: 'other', label: 'Other Site' });
+        const akira = bookmarkWith('Akira', ['completed', 'offline'], other);
+        engine.Connectors.push(other);
+        renderWithProviders(<BookmarksView />, { selection: false });
+        await check();
+        expect(berserk.refreshChapters).toHaveBeenCalledTimes(1);
+        expect(akira.refreshChapters).toHaveBeenCalledTimes(1);
+        // the manga of the manga list of its website, whose chapter list shares the chapters
+        expect(berserk.getChapters).not.toHaveBeenCalled();
+        const fresh = within(rowOf('Berserk')).getByRole('button', {
+            name: 'Download the 2 new chapter(s) of Berserk',
+        });
+        expect(fresh.textContent).toBe('2 new');
+        expect(fresh.title).toBe(
+            '2 chapter(s) of the website are not in the manga directory: download them',
+        );
+        expect(within(rowOf('Akira')).getByText('Up to date')).toBeTruthy();
+        expect(summary()).toBe('2 new chapter(s) in 1 bookmark(s).');
+        expect(toast('Found 2 new chapter(s) in 1 bookmark(s).').className).toMatch(/green/);
+        expect(allButton().disabled).toBe(false);
+        expect(queryClient.getQueryData(['chapters', 'site', berserk.id])).toBe(berserk.chapters);
+    });
+
+    it('should show its progress while it runs, and not run twice', async () => {
+        const answers = [];
+        const berserk = bookmarkWith('Berserk', ['available']);
+        berserk.refreshChapters.mockImplementation((callback) =>
+            answers.push(() => callback(null, berserk.chapters)),
+        );
+        bookmarkWith('Akira', ['available']);
+        renderWithProviders(<BookmarksView />, { selection: false });
+        await check();
+        // one website at a time: Akira was checked, Berserk is still on its way
+        expect(summary()).toBe('Checking 1 of 2 bookmark(s)…');
+        expect(within(rowOf('Berserk')).getByText('Checking…')).toBeTruthy();
+        expect(within(rowOf('Akira')).getByText('1 new')).toBeTruthy();
+        expect(checkButton().disabled).toBe(true);
+        expect(allButton().disabled).toBe(true);
+        await act(async () => answers[0]());
+        expect(summary()).toBe('2 new chapter(s) in 2 bookmark(s).');
+        expect(checkButton().disabled).toBe(false);
+        expect(berserk.refreshChapters).toHaveBeenCalledTimes(1);
+    });
+
+    it('should say which bookmarks could not be checked, and why', async () => {
+        const berserk = bookmarkWith('Berserk', ['available']);
+        berserk.refreshChapters.mockImplementation((callback) =>
+            callback(new Error('HTTP 503'), berserk.chapters),
+        );
+        renderWithProviders(<BookmarksView />, { selection: false });
+        await check();
+        const failed = within(rowOf('Berserk')).getByText('Check failed');
+        expect(failed.title).toBe('HTTP 503');
+        expect(screen.queryByText('1 new')).toBeNull();
+        expect(toast('No new chapters. 1 bookmark(s) could not be checked.').className).toMatch(
+            /red/,
+        );
+    });
+
+    it('should check a bookmark whose manga is not in the manga list of its website through the bookmarks', async () => {
+        const manga = addManga(createConnector({ id: 'site', label: 'Site' }), {
+            id: 'gone',
+            title: 'Vagabond',
+        });
+        addChapter(manga, { status: 'available' });
+        engine.BookmarkManager.addBookmark(manga);
+        engine.Connectors.push(
+            createConnector({ id: 'bookmarks', label: 'Bookmarks', mangas: [manga] }),
+        );
+        renderWithProviders(<BookmarksView />, { selection: false });
+        await check();
+        expect(manga.refreshChapters).toHaveBeenCalledTimes(1);
+        expect(within(rowOf('Vagabond')).getByText('1 new')).toBeTruthy();
+    });
+
+    it('should download the new chapters of one bookmark, and count them no more', async () => {
+        const berserk = bookmarkWith('Berserk', ['completed', 'available', 'available']);
+        engine.DownloadManager.addDownload.mockImplementation(queueLikeTheEngine);
+        renderWithProviders(<BookmarksView />, { selection: false });
+        await check();
+        fireEvent.click(within(rowOf('Berserk')).getByText('2 new'));
+        expect(engine.DownloadManager.addDownload.mock.calls.map(([chapter]) => chapter)).toEqual(
+            berserk.chapters.slice(1),
+        );
+        expect(toast('Queued 2 chapter(s).').className).toMatch(/green/);
+        expect(within(rowOf('Berserk')).getByText('Up to date')).toBeTruthy();
+        expect(allButton().disabled).toBe(true);
+    });
+
+    it('should ask before it downloads the new chapters of every bookmark', async () => {
+        const berserk = bookmarkWith('Berserk', ['available', 'completed']);
+        const akira = bookmarkWith('Akira', ['available', 'available']);
+        engine.DownloadManager.addDownload.mockImplementation(queueLikeTheEngine);
+        renderWithProviders(<BookmarksView />, { selection: false });
+        await check();
+        fireEvent.click(allButton());
+        const dialog = within(screen.getByText('Download all new chapters?').closest('.fixed'));
+        expect(dialog.getByText('3 new chapter(s) of 2 bookmark(s) will be queued.')).toBeTruthy();
+        expect(engine.DownloadManager.addDownload).not.toHaveBeenCalled();
+        fireEvent.click(dialog.getByRole('button', { name: 'Download' }));
+        expect(engine.DownloadManager.addDownload.mock.calls.map(([chapter]) => chapter)).toEqual([
+            ...akira.chapters,
+            berserk.chapters[0],
+        ]);
+        expect(toast('Queued 3 chapter(s).').className).toMatch(/green/);
+        expect(summary()).toBe('0 new chapter(s) in 0 bookmark(s).');
+    });
+
+    it('should say why nothing was downloaded', async () => {
+        bookmarkWith('Berserk', ['available']);
+        engine.DownloadManager.addDownload.mockImplementation(() => {
+            throw new Error(
+                'Set the manga directory in the settings first: the downloads are stored there.',
+            );
+        });
+        renderWithProviders(<BookmarksView />, { selection: false });
+        await check();
+        fireEvent.click(within(rowOf('Berserk')).getByText('1 new'));
+        expect(
+            toast(
+                'Nothing was downloaded: Set the manga directory in the settings first: the downloads are stored there.',
+            ).className,
+        ).toMatch(/red/);
+    });
+
+    it('should keep the results while the view is not shown', async () => {
+        bookmarkWith('Berserk', ['available']);
+        const { unmount } = renderWithProviders(<BookmarksView />, { selection: false });
+        await check();
+        unmount();
+        renderWithProviders(<BookmarksView />, { selection: false });
+        expect(within(rowOf('Berserk')).getByText('1 new')).toBeTruthy();
+        expect(summary()).toBe('1 new chapter(s) in 1 bookmark(s).');
     });
 });
