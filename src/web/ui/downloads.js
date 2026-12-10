@@ -1,10 +1,10 @@
 import React from 'react';
 import {
     getDownloadJobs,
-    subscribeDownloads,
-    mergeDownloadJobs,
+    subscribeDownloadJobs,
     cancelDownload,
     cancelAllDownloads,
+    clearFailedDownloads,
 } from './engine.js';
 import { useToast } from './notify.jsx';
 
@@ -14,14 +14,33 @@ import { useToast } from './notify.jsx';
  */
 export function useDownloadJobs() {
     const [jobs, setJobs] = React.useState(() => getDownloadJobs());
-    React.useEffect(
-        () =>
-            subscribeDownloads((event) => {
-                setJobs((current) => mergeDownloadJobs(current, event.detail));
-            }),
-        [],
-    );
+    // the list that all the views share: the failed jobs that one of them clears are gone from the others too
+    React.useEffect(() => subscribeDownloadJobs(setJobs), []);
     return jobs;
+}
+
+export function isFailed(job) {
+    return job.status === 'failed';
+}
+
+/**
+ * Taking the failed downloads off the list, with the message that tells what came of it (shared by the jobs bar and the
+ * downloads view).
+ */
+export function useClearFailedDownloads() {
+    const { notify } = useToast();
+    return () => {
+        try {
+            const cleared = clearFailedDownloads();
+            if (cleared > 0) {
+                notify(`Cleared ${cleared} failed download(s).`, 'success');
+            } else {
+                notify('No failed download was left to clear.', 'info');
+            }
+        } catch (error) {
+            notify(`Could not clear the failed downloads: ${error.message}`, 'error');
+        }
+    };
 }
 
 /**

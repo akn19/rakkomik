@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { useConnectors } from '../connectorsState.js';
 import { useDownloadJobs } from '../downloads.js';
+import { clearFailedDownloads, getDownloadJobs } from '../engine.js';
 import {
     addChapter,
     addManga,
@@ -130,13 +131,48 @@ describe('live list of downloads', () => {
         expect(result.current).toEqual([retry]);
     });
 
-    it('should stop listening to the manager when it goes away', () => {
-        const removeEventListener = vi.spyOn(engine.DownloadManager, 'removeEventListener');
+    // the list itself follows the manager for as long as the application runs, the views only follow the list
+    it('should stop listening to the list of the jobs when it goes away', () => {
         const { unmount } = renderHook(() => useDownloadJobs());
-        unmount();
-        expect(removeEventListener).toHaveBeenCalledExactlyOnceWith(
-            'updated',
-            expect.any(Function),
-        );
+        const removeEventListener = vi.spyOn(EventTarget.prototype, 'removeEventListener');
+        try {
+            unmount();
+            expect(removeEventListener).toHaveBeenCalledExactlyOnceWith(
+                'changed',
+                expect.any(Function),
+            );
+        } finally {
+            removeEventListener.mockRestore();
+        }
+    });
+
+    it('should take the failed jobs off the list of every view, and keep the others', () => {
+        const failed = job('Chapter 1', { status: 'failed' });
+        const running = job('Chapter 2', { status: 'downloading' });
+        const broken = job('Chapter 3', { status: 'failed' });
+        engine.DownloadManager.queue.site = [failed, running, broken];
+        const first = renderHook(() => useDownloadJobs());
+        const second = renderHook(() => useDownloadJobs());
+        let cleared = 0;
+        act(() => {
+            cleared = clearFailedDownloads();
+        });
+        expect(cleared).toBe(2);
+        expect(first.result.current).toEqual([running]);
+        expect(second.result.current).toEqual([running]);
+        expect(getDownloadJobs()).toEqual([running]);
+        // the list goes on following the manager
+        const next = job('Chapter 4', { status: 'queued' });
+        act(() => engine.DownloadManager.emit('updated', next));
+        expect(first.result.current).toEqual([running, next]);
+    });
+
+    it('should clear nothing, and say so, when no job failed', () => {
+        const running = job('Chapter 1', { status: 'downloading' });
+        engine.DownloadManager.queue.site = [running];
+        const { result } = renderHook(() => useDownloadJobs());
+        const before = result.current;
+        expect(clearFailedDownloads()).toBe(0);
+        expect(result.current).toBe(before);
     });
 });

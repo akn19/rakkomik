@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { subscribeDownloads } from '../engine.js';
 import DownloadsView from '../views/Downloads.jsx';
+import JobsBar from '../jobs.jsx';
 import {
     addChapter,
     addManga,
@@ -168,14 +169,96 @@ describe('downloads view', () => {
         expect(screen.getByText('Failed')).toBeTruthy();
     });
 
-    it('should stop listening to the manager when it goes away', () => {
+    it('should stop listening to the list of the jobs when it goes away', () => {
         const { unmount } = renderWithProviders(<DownloadsView />, { selection: false });
-        const removeEventListener = vi.spyOn(engine.DownloadManager, 'removeEventListener');
-        unmount();
-        expect(removeEventListener).toHaveBeenCalledExactlyOnceWith(
-            'updated',
-            expect.any(Function),
+        const removeEventListener = vi.spyOn(EventTarget.prototype, 'removeEventListener');
+        try {
+            unmount();
+            expect(removeEventListener).toHaveBeenCalledExactlyOnceWith(
+                'changed',
+                expect.any(Function),
+            );
+        } finally {
+            removeEventListener.mockRestore();
+        }
+    });
+});
+
+describe('clearing the failed downloads in the view', () => {
+    const clearButton = () => screen.getByRole('button', { name: 'Clear failed' });
+    const toast = (text) => screen.getByText(text).closest('.pointer-events-auto');
+
+    it.each([
+        ['there are no downloads', []],
+        ['no download failed', [{ status: 'downloading' }, { status: 'queued' }]],
+    ])('should not offer to clear when %s', (_, fields) => {
+        queued(...fields.map((entry, index) => job(`Chapter ${index + 1}`, entry)));
+        renderWithProviders(<DownloadsView />, { selection: false });
+        expect(clearButton().disabled).toBe(true);
+        expect(clearButton().title).toBe('Clear the failed downloads from the list');
+    });
+
+    it('should take the failed downloads off the list without asking, and leave the others', () => {
+        const [failed, running, broken] = queued(
+            job('Chapter 1', { status: 'failed', errors: [new Error('HTTP 404')] }),
+            job('Chapter 2', { status: 'downloading' }),
+            job('Chapter 3', { status: 'failed' }),
         );
+        renderWithProviders(<DownloadsView />, { selection: false });
+        expect(screen.getByText('3 Download(s)')).toBeTruthy();
+        fireEvent.click(clearButton());
+        expect(toast('Cleared 2 failed download(s).').className).toMatch(/green/);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(screen.getByText('1 Download(s)')).toBeTruthy();
+        expect(screen.getByText('Chapter 2 — Site')).toBeTruthy();
+        expect(screen.queryByText('Chapter 1 — Site')).toBeNull();
+        expect(screen.queryByText('Chapter 3 — Site')).toBeNull();
+        expect(clearButton().disabled).toBe(true);
+        // nothing is canceled, and the jobs keep what they were
+        expect(engine.DownloadManager.cancel).not.toHaveBeenCalled();
+        expect([failed.status, running.status, broken.status]).toEqual([
+            'failed',
+            'downloading',
+            'failed',
+        ]);
+    });
+
+    it('should clear them from the download bar as well', () => {
+        queued(job('Chapter 1', { status: 'failed' }), job('Chapter 2', { status: 'queued' }));
+        renderWithProviders(
+            <>
+                <JobsBar />
+                <DownloadsView />
+            </>,
+            { selection: false },
+        );
+        expect(screen.getAllByText('2 Download(s)')).toHaveLength(2);
+        fireEvent.click(clearButton());
+        expect(screen.getAllByText('1 Download(s)')).toHaveLength(2);
+        expect(screen.getByRole('button', { name: 'Clear the failed downloads' }).disabled).toBe(
+            true,
+        );
+    });
+
+    it('should offer to clear a download that fails while the view is shown', () => {
+        const [running] = queued(job('Chapter 1', { status: 'downloading' }));
+        renderWithProviders(<DownloadsView />, { selection: false });
+        expect(clearButton().disabled).toBe(true);
+        running.status = 'failed';
+        act(() => engine.DownloadManager.emit('updated', running));
+        expect(clearButton().disabled).toBe(false);
+        fireEvent.click(clearButton());
+        expect(toast('Cleared 1 failed download(s).').className).toMatch(/green/);
+        expect(screen.getByText('0 Download(s)')).toBeTruthy();
+    });
+
+    it('should report failed downloads that could not be cleared, and keep them', () => {
+        queued(job('Chapter 1', { status: 'failed' }));
+        renderWithProviders(<DownloadsView />, { selection: false });
+        delete window.Engine;
+        fireEvent.click(clearButton());
+        expect(toast(/^Could not clear the failed downloads: /).className).toMatch(/red/);
+        expect(screen.getByText('1 Download(s)')).toBeTruthy();
     });
 });
 

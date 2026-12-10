@@ -1,6 +1,12 @@
 import React from 'react';
 import { restartChapterDownload } from './engine.js';
-import { useDownloadJobs, useCancelDownloads, isCancelable } from './downloads.js';
+import {
+    useDownloadJobs,
+    useCancelDownloads,
+    useClearFailedDownloads,
+    isCancelable,
+    isFailed,
+} from './downloads.js';
 import { useToast } from './notify.jsx';
 import { ConfirmDialog } from './dialog.jsx';
 import Icon from './icon.jsx';
@@ -42,10 +48,12 @@ export default function JobsBar({ inert }) {
     const { notify } = useToast();
     const jobs = useDownloadJobs();
     const { cancel, cancelAll } = useCancelDownloads();
+    const clearFailed = useClearFailedDownloads();
     const [open, setOpen] = React.useState(false);
     const [confirmAll, setConfirmAll] = React.useState(false);
     const listId = React.useId();
     const active = jobs.filter(isCancelable);
+    const failed = jobs.filter(isFailed);
 
     const restart = (job) => {
         if (!restartable(job)) {
@@ -191,6 +199,18 @@ export default function JobsBar({ inert }) {
                         className="rk-button disabled:cursor-not-allowed disabled:opacity-25"
                     >
                         <Icon name="ban" size={16} />
+                    </button>
+                </div>
+                <div className="p-[0.25em]">
+                    <button
+                        type="button"
+                        title="Clear the failed downloads from the list"
+                        aria-label="Clear the failed downloads"
+                        disabled={failed.length === 0}
+                        onClick={clearFailed}
+                        className="rk-button disabled:cursor-not-allowed disabled:opacity-25"
+                    >
+                        <Icon name="listClear" size={16} />
                     </button>
                 </div>
                 <div role="status" className="flex-1 p-[0.25em] text-right">

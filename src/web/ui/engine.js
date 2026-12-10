@@ -271,9 +271,12 @@ function trackJobs(manager) {
             jobs: Object.values(manager.queue || {})
                 .filter((entry) => Array.isArray(entry))
                 .flat(),
+            // tells the views that the list changed: a job was added or changed, or the failed ones were cleared
+            changes: new EventTarget(),
         };
         manager.addEventListener('updated', (event) => {
             tracker.jobs = mergeDownloadJobs(tracker.jobs, event.detail);
+            tracker.changes.dispatchEvent(new Event('changed'));
         });
         jobTrackers.set(manager, tracker);
     }
@@ -289,6 +292,36 @@ export function getDownloadJobs() {
     } catch {
         return [];
     }
+}
+
+/**
+ * Calls the listener with the list of the jobs (see getDownloadJobs) whenever it changes.
+ */
+export function subscribeDownloadJobs(listener) {
+    let tracker = null;
+    try {
+        tracker = trackJobs(getEngine().DownloadManager);
+    } catch {
+        return () => undefined;
+    }
+    const handler = () => listener(tracker.jobs);
+    tracker.changes.addEventListener('changed', handler);
+    return () => tracker.changes.removeEventListener('changed', handler);
+}
+
+/**
+ * Take the downloads that failed off the list. Their chapters stay failed: the chapter list offers to download them again.
+ * @returns {number} how many were taken off
+ */
+export function clearFailedDownloads() {
+    const tracker = trackJobs(getEngine().DownloadManager);
+    const kept = tracker.jobs.filter((job) => job.status !== 'failed');
+    const cleared = tracker.jobs.length - kept.length;
+    if (cleared > 0) {
+        tracker.jobs = kept;
+        tracker.changes.dispatchEvent(new Event('changed'));
+    }
+    return cleared;
 }
 
 export function subscribeDownloads(listener) {

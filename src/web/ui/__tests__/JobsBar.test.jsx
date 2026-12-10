@@ -226,6 +226,27 @@ describe('canceling downloads', () => {
         expect(screen.getByText('1 Download(s)')).toBeTruthy();
     });
 
+    it('should clear the failed downloads with its button, and only offer it while one failed', () => {
+        const clearButton = () =>
+            screen.getByRole('button', { name: 'Clear the failed downloads' });
+        queued(
+            job('Chapter 1', { status: 'failed' }),
+            job('Chapter 2', { status: 'downloading' }),
+            job('Chapter 3', { status: 'failed' }),
+        );
+        renderWithProviders(<JobsBar />, { selection: false });
+        expect(clearButton().title).toBe('Clear the failed downloads from the list');
+        expect(clearButton().disabled).toBe(false);
+        fireEvent.click(clearButton());
+        expect(toast('Cleared 2 failed download(s).').className).toMatch(/green/);
+        expect(screen.getByText('1 Download(s)')).toBeTruthy();
+        openList();
+        expect(screen.getByText('Chapter 2')).toBeTruthy();
+        expect(screen.queryByText('Chapter 1')).toBeNull();
+        expect(screen.queryByText('Chapter 3')).toBeNull();
+        expect(clearButton().disabled).toBe(true);
+    });
+
     it('should report a download that could not be canceled', () => {
         queued(job('Chapter 1', { status: 'queued' }));
         engine.DownloadManager.cancel.mockImplementationOnce(() => {

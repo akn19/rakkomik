@@ -1,6 +1,12 @@
 import React from 'react';
 import { restartChapterDownload } from '../engine.js';
-import { useDownloadJobs, useCancelDownloads, isCancelable } from '../downloads.js';
+import {
+    useDownloadJobs,
+    useCancelDownloads,
+    useClearFailedDownloads,
+    isCancelable,
+    isFailed,
+} from '../downloads.js';
 import { useToast } from '../notify.jsx';
 import { ConfirmDialog } from '../dialog.jsx';
 
@@ -30,9 +36,11 @@ export default function DownloadsView() {
     const { notify } = useToast();
     const jobs = useDownloadJobs();
     const { cancel, cancelAll } = useCancelDownloads();
+    const clearFailed = useClearFailedDownloads();
     const [confirmRestart, setConfirmRestart] = React.useState(null);
     const [confirmAll, setConfirmAll] = React.useState(false);
     const active = jobs.filter(isCancelable);
+    const failed = jobs.filter(isFailed);
 
     const restart = (job) => {
         try {
@@ -52,15 +60,26 @@ export default function DownloadsView() {
                 <p role="status" className="text-xs text-zinc-700 dark:text-zinc-400">
                     {jobs.length} Download(s)
                 </p>
-                <button
-                    type="button"
-                    title="Cancel all downloads"
-                    disabled={active.length === 0}
-                    onClick={() => setConfirmAll(true)}
-                    className="rounded border border-zinc-300 px-2 py-1 text-xs text-zinc-600 hover:border-red-300 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-600 dark:text-zinc-400 dark:hover:border-red-800 dark:hover:text-red-400"
-                >
-                    Cancel all
-                </button>
+                <div className="flex gap-2">
+                    <button
+                        type="button"
+                        title="Clear the failed downloads from the list"
+                        disabled={failed.length === 0}
+                        onClick={clearFailed}
+                        className="rounded border border-zinc-300 px-2 py-1 text-xs text-zinc-600 hover:border-zinc-400 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-600 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:text-zinc-100"
+                    >
+                        Clear failed
+                    </button>
+                    <button
+                        type="button"
+                        title="Cancel all downloads"
+                        disabled={active.length === 0}
+                        onClick={() => setConfirmAll(true)}
+                        className="rounded border border-zinc-300 px-2 py-1 text-xs text-zinc-600 hover:border-red-300 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-600 dark:text-zinc-400 dark:hover:border-red-800 dark:hover:text-red-400"
+                    >
+                        Cancel all
+                    </button>
+                </div>
             </div>
             {!jobs.length && (
                 <div className="rounded-lg border border-zinc-200 bg-white p-8 text-center dark:border-zinc-700 dark:bg-zinc-900">
