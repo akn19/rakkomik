@@ -10,10 +10,9 @@ export default class MangaDex extends Connector {
         this.url = 'https://mangadex.org';
         this.api = 'https://api.mangadex.org';
         this.requestOptions.headers.set('x-referer', this.url);
-        this.requestOptions.headers.set(
-            'x-sec-ch-ua',
-            '" Not A;Brand";v="99", "Chromium";v="96", "Google Chrome";v="96"',
-        );
+        // The API (and uploads.mangadex.org) sends whatever says it is a browser to a bot challenge, and asks the clients
+        // that are none to say so: the application names itself, as the extension of Keiyoushi does
+        this.requestOptions.headers.set('x-user-agent', 'RakKomik (MangaDex connector)');
         this.config = {
             throttleRequests: {
                 label: 'Throttle API Requests [ms]',
@@ -38,17 +37,12 @@ export default class MangaDex extends Connector {
             '4f1de6a2-f0c5-4ac5-bce5-02c7dbb67deb', // MangaPlus
             '8d8ecf83-8d42-4f8c-add8-60963f9f28d9', // Comikey
         ];
+        // the server of the images that is asked when the node of MangaDex@Home of the chapter does not answer
         this.serverNetwork = ['https://uploads.mangadex.org/data/'];
     }
 
-    async _initializeConnector() {
-        //this.serverNetwork.push('https://reh3tgm2rs8sr.xnvda7fch4zhr.mangadex.network/data/');
-        //this.serverNetwork.push('https://bddhaec337xvm.xnvda7fch4zhr.mangadex.network/data/');
-        this.serverNetwork.push('https://cache.ayaya.red/mdah/data/');
-        console.log(`Added Network Seeds '[ ${this.serverNetwork.join(', ')} ]' to ${this.label}`);
-        const request = new Request(this.url, this.requestOptions);
-        return Engine.Request.fetchUI(request, '');
-    }
+    // nothing to prepare: the API needs no cookies, and the website only shows the bot challenge to the application
+    async _initializeConnector() {}
 
     canHandleURI(uri) {
         // See: https://www.reddit.com/r/mangadex/comments/nn584s/list_of_appssites_that_currently_use_the_mangadex/
@@ -104,6 +98,8 @@ export default class MangaDex extends Connector {
         uri.searchParams.append('contentRating[]', 'erotica');
         uri.searchParams.append('contentRating[]', 'pornographic');
         uri.searchParams.set('manga', manga.id);
+        // a chapter that is only a link to another website (MangaPlus, ...) has no pages on MangaDex
+        uri.searchParams.set('includeExternalUrl', 0);
         const request = new Request(uri, this.requestOptions);
         const { data } = await this.fetchJSON(request, 3);
         const groupMap = await this._getScanlationGroups(data);
@@ -162,13 +158,16 @@ export default class MangaDex extends Connector {
     }
 
     async _handleConnectorURI(payload) {
-        const servers = [...this.serverNetwork, payload.networkNode];
+        // the node of MangaDex@Home that the API named for the chapter first, the server of MangaDex after it
+        const servers = [payload.networkNode, ...this.serverNetwork];
         for (let node of servers) {
             try {
                 const uri = new URL(node + payload.hash + '/' + payload.file);
                 const request = new Request(uri, this.requestOptions);
                 const response = await fetch(request);
-                if (response.ok && response.status === 200) {
+                // a page of a bot challenge is no image, even with the status 200
+                const type = response.headers.get('content-type') || '';
+                if (response.ok && response.status === 200 && type.startsWith('image/')) {
                     const data = await response.blob();
                     if (
                         response.headers.get('content-length') == data.size ||
@@ -177,8 +176,9 @@ export default class MangaDex extends Connector {
                         return this._blobToBuffer(data);
                     }
                 }
-            } finally {
-                /**/
+            } catch (error) {
+                // a node that cannot be reached: the next one is asked
+                console.warn(`${this.label}: ${node} did not hand out the page`, error);
             }
         }
         throw new Error(
