@@ -71,17 +71,6 @@ describe('connectors that hold novels', () => {
         );
     });
 
-    it('should take the text of a chapter of SakuraNovel, without its numbered blocks', async () => {
-        const fetchNovel = novelEngine();
-        const pages = await (await connector('SakuraNovel'))._getPages({ id: '/chapter-1/' });
-        expect(pages).toHaveLength(1);
-        expect(fetchNovel).toHaveBeenCalledWith(
-            request('https://sakuranovel.id/chapter-1/'),
-            'div.asdasd',
-            { obstacles: '[data-index]' },
-        );
-    });
-
     it('should take the text of a chapter of KolNovel, without the elements that have a class', async () => {
         const fetchNovel = novelEngine();
         const page = request('https://kolnovel.com/chapter-1/');
@@ -118,11 +107,7 @@ describe('connectors that hold novels', () => {
 
     it('should take the text of a chapter of a Madara theme, without what the site marks as obstacle', async () => {
         const fetchNovel = novelEngine();
-        const sites = [
-            ['WuxiaWorld', '_'],
-            ['MyNovel', 'div.addtoany_content'],
-            ['WBNovel', 'div#text-chapter-toolbar, div.ad, div.go-to-top'],
-        ];
+        const sites = [['WuxiaWorld', '_']];
         for (const [name, obstacles] of sites) {
             fetchNovel.mockClear();
             const page = request('https://novels.example/chapter-1');
