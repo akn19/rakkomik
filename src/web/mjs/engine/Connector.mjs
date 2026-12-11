@@ -1,5 +1,6 @@
 import Manga from './Manga.mjs';
 import { isChallengeResponse } from './AntiScraping.mjs';
+import { followHub } from './DomainHub.mjs';
 import { loadProtobuf } from './Protobuf.mjs';
 import { utf8ToBytes, bytesToUtf8, bytesToBase64, base64ToBytes } from './Crypto.mjs';
 
@@ -89,11 +90,12 @@ export default class Connector {
             if (!this.initialized) {
                 // callers who ask while the initialization runs wait for it, instead of starting it again
                 if (!this.initialization) {
-                    this.initialization = Promise.resolve(this._initializeConnector()).finally(
-                        () => {
+                    // a website that names its current domain on a page that stays (`this.hub`) is followed there first
+                    this.initialization = Promise.resolve(this.hub && followHub(this))
+                        .then(() => this._initializeConnector())
+                        .finally(() => {
                             this.initialization = undefined;
-                        },
-                    );
+                        });
                 }
                 await this.initialization;
                 this.initialized = true;

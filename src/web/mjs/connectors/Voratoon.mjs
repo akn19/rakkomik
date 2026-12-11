@@ -111,6 +111,11 @@ export default class Voratoon extends Connector {
         super();
         super.id = 'voratoon';
         super.label = 'Voratoon';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = {
+            url: 'https://voratoon.id/',
+            domains: /^https:\/\/(?:\d+\.)?voratoon\.(?:co|com)$/,
+        };
         this.tags = ['manga', 'manhwa', 'manhua', 'indonesian'];
         this.config = {
             url: {

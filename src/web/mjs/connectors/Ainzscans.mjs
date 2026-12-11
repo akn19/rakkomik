@@ -13,6 +13,11 @@ export default class Ainzscans extends LoneSeal {
         super();
         super.id = 'ainzscans';
         super.label = 'Ainz Scans';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = {
+            url: 'https://www.ainzscans.net/',
+            domains: /^https:\/\/v\d+\.ainzscans\d*\.[a-z]+$/,
+        };
         this.tags = ['manhwa', 'manhua', 'indonesian', 'scanlation'];
         this.url = 'https://v3.ainzscans01.com';
         this.api = 'https://api.ainzscans01.com/api/';

@@ -18,6 +18,8 @@ export default class Ikiru extends Connector {
         super();
         super.id = 'ikiru';
         super.label = 'Ikiru';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = { url: 'https://ikiru.id/', domains: /^https:\/\/v\d+\.ikiru\.[a-z]+$/ };
         this.tags = ['manga', 'manhwa', 'manhua', 'indonesian'];
         this.config = {
             url: {

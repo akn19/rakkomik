@@ -33,6 +33,8 @@ export default class Bacami extends Connector {
         super();
         super.id = 'bacami';
         super.label = 'Bacami';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = { url: 'https://bacami.site/', domains: /^https:\/\/v\d+\.bacami\.site$/ };
         this.tags = ['manga', 'indonesian'];
         this.url = 'https://v1.bacami.site';
         this.requestOptions.headers.set('x-referer', this.url);

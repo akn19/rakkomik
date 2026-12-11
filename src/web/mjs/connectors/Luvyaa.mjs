@@ -4,15 +4,18 @@ import WordPressMangastream from './templates/WordPressMangastream.mjs';
 const LOCKED_URLS = /lockedUrls\s*=\s*\[([^\]]*)]/;
 
 /*
- * Luvyaa: a website of the Mangastream family that changes its domain (v5, v6, ... of luvyaa.co, which redirects to the
- * current one), so the domain is a setting. Chapters for the members of Premium are marked, as the extension of
- * Keiyoushi (id/Luvyaa) reads them.
+ * Luvyaa: a website of the Mangastream family that changes its domain (v5, v6, ... of luvyaa.co), as the extension of
+ * Keiyoushi (id/Luvyaa) reads it. luvyaa.co leads to the current domain, which the connector follows when it starts (its hub, see
+ * engine/DomainHub.mjs; the domain is a setting as well). The chapters for the members of Premium (Early Access) have no pages for anybody else:
+ * they are left out, or shown marked when the setting asks for it.
  */
 export default class Luvyaa extends WordPressMangastream {
     constructor() {
         super();
         super.id = 'luvyaa';
         super.label = 'Luvyaa';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = { url: 'https://luvyaa.co/', domains: /^https:\/\/[\w-]+\.luvyaa\.co$/ };
         this.tags = ['manga', 'webtoon', 'indonesian'];
         this.config = {
             url: {
@@ -20,6 +23,13 @@ export default class Luvyaa extends WordPressMangastream {
                 description: `This website changes its domain regularly (https://luvyaa.co leads to the current one).\nThis is the default URL which can also be manually set by the user.`,
                 input: 'text',
                 value: 'https://v6.luvyaa.co',
+            },
+            showLocked: {
+                label: 'Show locked chapters',
+                description:
+                    'Show the chapters for the members of Premium (Early Access), marked 🔒.\nThey have no pages without such an account.',
+                input: 'checkbox',
+                value: false,
             },
         };
         this.path = '/manga/list-mode/';
@@ -39,7 +49,7 @@ export default class Luvyaa extends WordPressMangastream {
 
     canHandleURI(uri) {
         // the links of the earlier domains (v5, ... of luvyaa.co) as well
-        return uri.origin === this.url || /^https?:\/\/v\d+\.luvyaa\.co$/.test(uri.origin);
+        return uri.origin === this.url || /^https?:\/\/(?:[\w-]+\.)?luvyaa\.co$/.test(uri.origin);
     }
 
     // the path of an address, without a slash at the end
@@ -78,7 +88,11 @@ export default class Luvyaa extends WordPressMangastream {
                         .querySelector(this.queryChaptersTitle)
                         .textContent.replace(manga.title, '')
                         .trim() || manga.title;
-                return { id, title: locked.has(this._pathOf(id)) ? `🔒 ${title}` : title };
-            });
+                return locked.has(this._pathOf(id))
+                    ? { id, title: `🔒 ${title}`, locked: true }
+                    : { id, title };
+            })
+            .filter((chapter) => !chapter.locked || this.config.showLocked.value)
+            .map(({ id, title }) => ({ id, title }));
     }
 }

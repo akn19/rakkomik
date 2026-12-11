@@ -6,6 +6,8 @@ export default class Kiryuu extends NatsuId {
         super();
         super.id = 'kiryuu';
         super.label = 'Kiryuu';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = { url: 'https://kiryuu.io/', domains: /^https:\/\/v\d+\.kiryuu\.[a-z]+$/ };
         this.tags = ['manga', 'indonesian'];
         this.config.url.value = 'https://v7.kiryuu.to';
         // Keiyoushi asks the first page of the list of chapters of Kiryuu

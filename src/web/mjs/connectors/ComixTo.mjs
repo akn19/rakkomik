@@ -332,6 +332,8 @@ export default class ComixTo extends Connector {
         // the id stays the one of comix.to: the stored list and the bookmarks keep their website
         super.id = 'comixto';
         super.label = 'Comix';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = { url: 'https://mycomix.info/', domains: /^https:\/\/comix\.[a-z]+$/ };
         this.tags = ['manga', 'manhwa', 'manhua', 'english'];
         this.config = {
             url: {

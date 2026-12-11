@@ -7,6 +7,11 @@ export default class ShinigamiID extends Connector {
         super();
         super.id = 'shinigamiid';
         super.label = 'Shinigami ID';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = {
+            url: 'https://config.shinigami.gg/assets/config/web-host.json',
+            domains: /^https:\/\/[\w-]+\.shinigami\.mx$/,
+        };
         this.tags = ['manga', 'manhua', 'manhwa', 'indonesian', 'scanlation'];
         this.url = 'https://s1.shinigami.mx';
         // the API moved with the site (it was api.shngm.io), as the extension of Keiyoushi has it since 2026-11-20

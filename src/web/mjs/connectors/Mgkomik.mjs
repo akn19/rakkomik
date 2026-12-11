@@ -51,6 +51,11 @@ export default class Mgkomik extends Connector {
         super();
         super.id = 'mgkomik';
         super.label = 'MGKOMIK';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = {
+            url: 'https://mgkomik.my.id/',
+            domains: /^https:\/\/(?!komentar\.)[\w-]+\.mgkomik\.cc$/,
+        };
         this.tags = ['webtoon', 'indonesian'];
         this.url = 'https://web1.mgkomik.cc';
 

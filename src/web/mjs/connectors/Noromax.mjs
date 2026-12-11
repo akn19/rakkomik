@@ -8,6 +8,8 @@ export default class Noromax extends WordPressMangastream {
         super();
         super.id = 'noromax';
         super.label = 'Noromax';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = { url: 'https://www.noromax.my.id/', domains: /^https:\/\/noromax\d+\.my\.id$/ };
         this.tags = ['manga', 'indonesian'];
         this.config = {
             url: {

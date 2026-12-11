@@ -14,6 +14,11 @@ export default class SoulsSans extends LoneSeal {
         super();
         super.id = 'soulscans';
         super.label = 'Soul Scans';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = {
+            url: 'https://soulscans.my.id/',
+            domains: /^https:\/\/s\d+\.soulscans\.[a-z]+$/,
+        };
         this.tags = ['manga', 'manhwa', 'manhua', 'indonesian'];
         this.config = {
             url: {

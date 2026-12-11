@@ -84,6 +84,11 @@ export default class WestManga extends Connector {
         super();
         super.id = 'westmanga';
         super.label = 'WestManga';
+        // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
+        this.hub = {
+            url: 'https://westmanga.site/',
+            domains: /^https:\/\/v\d+\.westmanga\.[a-z]+$/,
+        };
         this.tags = ['manga', 'manhua', 'manhwa', 'indonesian'];
 
         this.config = {
