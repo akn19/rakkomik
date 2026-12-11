@@ -6,7 +6,10 @@ export default class KomikAV extends WordPressMangastream {
         super.id = 'komikav';
         super.label = 'APKomik';
         this.tags = ['manga', 'indonesian'];
-        this.url = 'https://apkomik.cc';
+        // apkomik.cc leads there
+        this.url = 'https://01.apkomik.com';
+        // the image hosts answer 403 to a request without the website as referrer
+        this.requestOptions.headers.set('x-referer', this.url + '/');
         this.path = '/manga/list-mode/';
     }
 }

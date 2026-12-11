@@ -1,17 +1,15 @@
-import WordPressMangastream from './templates/WordPressMangastream.mjs';
+import KomikIndoTheme from './templates/KomikIndoTheme.mjs';
 
-export default class BacaKomik extends WordPressMangastream {
+// BacaKomik (bacakomik.my): the theme of KomikIndo with its list at /daftar-komik, as the BacaKomik extension of Keiyoushi reads it
+export default class BacaKomik extends KomikIndoTheme {
     constructor() {
         super();
         super.id = 'bacakomik';
         super.label = 'BacaKomik';
         this.tags = ['manga', 'indonesian'];
-        this.url = 'https://bacakomik.one';
-        this.path = '/daftar-komik/?list';
-
-        this.queryMangas = 'div.cpp div.daftarkartun div.jdlbar ul li a.tip';
-        this.queryChapters = 'div.eps_lst ul li span.lchx a';
-        this.queryChaptersTitle = undefined;
-        this.queryPages = 'div#anjay_ini_id_kh img';
+        this.url = 'https://bacakomik.my';
+        // the image hosts answer 403 to a request without the website as referrer
+        this.requestOptions.headers.set('x-referer', this.url + '/');
+        this.listPath = '/daftar-komik';
     }
 }

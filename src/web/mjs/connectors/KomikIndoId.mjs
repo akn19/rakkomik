@@ -1,18 +1,14 @@
-import WordPressMangastream from './templates/WordPressMangastream.mjs';
+import KomikIndoTheme from './templates/KomikIndoTheme.mjs';
 
-export default class KomikIndoId extends WordPressMangastream {
+// KomikIndoID (komikindo.ch): the theme of KomikIndo, as the KomikIndoID extension of Keiyoushi reads it
+export default class KomikIndoId extends KomikIndoTheme {
     constructor() {
         super();
         super.id = 'komikindoid';
         super.label = 'KomikIndoId';
         this.tags = ['manga', 'indonesian'];
-        this.url = 'https://komikindo.id';
-        this.path = '/daftar-komik/?list';
-
-        this.querMangaTitleFromURI = 'main div.post-body h1.entry-title';
-        this.queryMangas = '.daftarkartun #abtext .jdlbar ul li a';
-        this.queryChapters = 'div#chapter_list span.lchx a';
-        this.queryChaptersTitle = undefined;
-        this.queryPages = 'div.chapter-area div.chapter-image img[src]:not([src=""])';
+        this.url = 'https://komikindo.ch';
+        // the image hosts answer 403 to a request without the website as referrer
+        this.requestOptions.headers.set('x-referer', this.url + '/');
     }
 }

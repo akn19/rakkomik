@@ -6,11 +6,10 @@ export default class KomikStation extends WordPressMangastream {
         super.id = 'komikstation';
         super.label = 'KomikStation';
         this.tags = ['manga', 'indonesian'];
-        this.url = 'https://www.komikstation.com';
-        this.path = '/manga/?list';
+        // the Komik Station extension of Keiyoushi: komikstation.org
+        this.url = 'https://komikstation.org';
+        this.path = '/manga/list-mode/';
 
         this.queryMangas = 'div#content div.soralist ul li a.series';
-        this.queryChapters = 'div.bxcl ul li span.lchx a';
-        this.queryChaptersTitle = undefined;
     }
 }

@@ -6,7 +6,7 @@ export default class Doujinku extends WordPressMangastream {
         super.id = 'doujinku';
         super.label = 'Doujinku';
         this.tags = ['manga', 'hentai', 'indonesian'];
-        this.url = 'https://doujinku.xyz';
+        this.url = 'https://doujinku.org';
         this.path = '/manga/list-mode/';
     }
 }

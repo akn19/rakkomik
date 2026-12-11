@@ -6,17 +6,8 @@ export default class Ngomik extends WordPressMangastream {
         super.id = 'ngomik';
         super.label = 'Ngomik';
         this.tags = ['manga', 'indonesian'];
-        this.url = 'https://ngomik.mom';
+        // the Ngomik extension of Keiyoushi: 02.ngomik.cc (the former image hosts cdn.ngomik.in are gone)
+        this.url = 'https://02.ngomik.cc';
         this.path = '/manga/list-mode/';
-    }
-
-    async _initializeConnector() {
-        // NOTE: Multiple domains may be protected by CloudFlare and needs to be unlocked ...
-        const domains = [this.url, 'https://cdn.ngomik.in', 'https://cdn2.ngomik.in'];
-        for (let domain of domains) {
-            let uri = new URL(domain);
-            let request = new Request(uri.href, this.requestOptions);
-            await Engine.Request.fetchUI(request, '', 60000, true);
-        }
     }
 }

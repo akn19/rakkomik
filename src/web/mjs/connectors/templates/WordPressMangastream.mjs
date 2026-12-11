@@ -1,5 +1,12 @@
 import Connector from '../../engine/Connector.mjs';
 import Manga from '../../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../../engine/Parallel.mjs';
+
+// the entries of a page of the directory of mangas (as the MangaThemesia multisrc of Keiyoushi selects them)
+const DIRECTORY_ENTRIES = '.listupd .bs .bsx a, .utao .uta .imgu a, .listo .bs .bsx a';
+// the links of the pagination of the directory: numbered ones, or a link to the next page only
+const DIRECTORY_PAGES = 'div.pagination a.page-numbers, div.pagination span.page-numbers';
+const DIRECTORY_NEXT = 'div.pagination .next, div.hpage .r';
 
 // Theme: https://themesia.com/mangastream-wordpress-theme/
 export default class WordPressMangastream extends Connector {
@@ -22,12 +29,67 @@ export default class WordPressMangastream extends Connector {
     async _getMangas() {
         let request = new Request(new URL(this.path, this.url), this.requestOptions);
         let data = await this.fetchDOM(request, this.queryMangas);
-        return data.map((element) => {
+        const mangas = data.map((element) => {
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, request.url),
                 title: element.title ? element.title.trim() : element.text.trim(),
             };
         });
+        // many websites of the theme dropped the list on one page (it leads to their home page): their directory then
+        return mangas.length > 0 ? mangas : this._getMangasFromDirectory();
+    }
+
+    // the directory of the mangas of the website (`/manga` for the list `/manga/list-mode/`)
+    get directory() {
+        return this.path.replace(/\/list-mode\/?$/, '').replace(/\/+$/, '') || '/manga';
+    }
+
+    /**
+     * The mangas of the directory of the website, page by page, as the MangaThemesia multisrc of Keiyoushi reads them: all
+     * pages at once when the pagination names the last one, one after the other otherwise.
+     */
+    async _getMangasFromDirectory() {
+        const page = async (number) => {
+            const uri = new URL(this.directory + '/', this.url);
+            uri.searchParams.set('page', number);
+            uri.searchParams.set('order', 'title');
+            const [body] = await this.fetchDOM(new Request(uri, this.requestOptions), 'body');
+            const entries = body ? [...body.querySelectorAll(DIRECTORY_ENTRIES)] : [];
+            const numbers = body
+                ? [...body.querySelectorAll(DIRECTORY_PAGES)]
+                      .map((element) => parseInt(element.textContent.replace(/\D+/g, ''), 10))
+                      .filter(Number.isFinite)
+                : [];
+            return {
+                mangas: entries.map((element) => ({
+                    id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+                    title: (
+                        element.title ||
+                        (element.querySelector('.tt') || element).textContent ||
+                        ''
+                    ).trim(),
+                })),
+                last: numbers.length ? Math.max(...numbers) : 0,
+                next: Boolean(body && body.querySelector(DIRECTORY_NEXT)),
+            };
+        };
+        const first = await page(1);
+        let rest = [];
+        if (first.last > 1) {
+            rest = await inParallel(pagesFrom(2, first.last), page, {
+                concurrency: 3,
+                perSecond: 3,
+            });
+        } else {
+            for (let number = 2, current = first; current.next && current.mangas.length; number++) {
+                current = await page(number);
+                rest.push(current);
+            }
+        }
+        const seen = new Set();
+        return [first, ...rest]
+            .flatMap((entry) => entry.mangas)
+            .filter((manga) => manga.title && !seen.has(manga.id) && seen.add(manga.id));
     }
 
     async _getChapters(manga) {

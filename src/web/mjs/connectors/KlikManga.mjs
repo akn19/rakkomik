@@ -6,6 +6,11 @@ export default class KlikManga extends WordPressMadara {
         super.id = 'klikmanga';
         super.label = 'KlikManga';
         this.tags = ['manga', 'webtoon', 'indonesian'];
-        this.url = 'https://klikmanga.id';
+        // klikmanga.org (the domain of the KlikManga extension of Keiyoushi) leads to the current one, which the connector follows
+        this.url = 'https://v1.klikmanga.net';
+        this.hub = {
+            url: 'https://klikmanga.org/',
+            domains: /^https:\/\/v\d+\.klikmanga\.[a-z]+$/,
+        };
     }
 }
