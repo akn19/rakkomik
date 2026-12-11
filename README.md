@@ -54,7 +54,8 @@ builds the package of a checkout, see [Building the Arch package](docs/developme
 
 **Windows, macOS and other Linux distributions:** every tagged release has its installers attached on the
 [releases page](https://github.com/akn19/rakkomik/releases), each for x86-64 and ARM64: an installer and a portable
-`.zip` for Windows, a `.dmg` for macOS, and `.deb` and `.rpm` packages for Linux. The _Build Desktop Installers_
+`.zip` for Windows, a `.dmg` for macOS (added when the runners of macOS built it), and `.deb` and `.rpm` packages for
+Linux. The _Build Desktop Installers_
 workflow builds them on demand, and they can be built locally, see
 [Building the installers](docs/development.md#building-the-installers).
 

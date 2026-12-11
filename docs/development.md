@@ -42,7 +42,8 @@
 
 Run a subset with `pnpm exec vitest run <file name part>` or
 `pnpm exec playwright test --project=ui -g "<test title>"`. CI ([releasing](releasing.md#workflows)) runs the lint, the
-deprecated gate, the web build and the unit tests (on Linux, Windows and macOS) for every push and pull request; the
+deprecated gate, the web build and the unit tests (on Linux and Windows, and on macOS in a workflow that nothing waits
+for) for every push and pull request; the
 end-to-end tests are run locally.
 
 ## Running safely
@@ -74,7 +75,8 @@ pnpm exec electron . --update-url=DISABLED --cache-directory=./build/web --user-
 - **`it.fails` marks a known bug.** The test says what is right and the `// BUG:` comment above it says what is wrong and
   where. It passes while the bug is there and starts to fail when somebody fixes it: then change `it.fails` to `it`.
   `rg "it\.fails" src` lists them.
-- **The unit tests run on Linux, Windows and macOS** in CI, so a test must not depend on the platform. What has gone
+- **The unit tests run on Linux, Windows and macOS** in CI (macOS in the optional `macos.yml`), so a test must not depend
+  on the platform. What has gone
   wrong before: `process.env.HOME` does not exist on Windows (use `os.homedir()`); `path.resolve('/opt/x')` gets a drive
   letter there, so compare with `path.resolve`, not with `path.join`; Windows has no file modes (skip those assertions
   with `it.skipIf(process.platform === 'win32')`); `os.EOL` is `\r\n` there; the temporary directory of macOS is a

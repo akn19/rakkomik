@@ -4,10 +4,11 @@
 
 | Workflow | Runs on | What it does |
 |---|---|---|
-| `ci.yml` | pushes to `main` and `*.*.*` branches, pull requests | lint, deprecated dependency check and web build once (on Linux) and the unit tests on Linux, Windows and macOS. A push then [publishes the web part](#web-part); a pull request gets a [git-cliff](https://git-cliff.org) preview of the changes since the last release in its job summary |
+| `ci.yml` | pushes to `main` and `*.*.*` branches, pull requests | lint, deprecated dependency check and web build once (on Linux) and the unit tests on Linux and Windows. A push then [publishes the web part](#web-part); a pull request gets a [git-cliff](https://git-cliff.org) preview of the changes since the last release in its job summary |
+| `macos.yml` | the same as `ci.yml` | the unit tests on macOS, optional: neither the publishing of the web part nor a release waits for them (the runners of macOS are often not to be had for a quarter of an hour, and GitHub then cancels the job). A failure here is worth a look all the same: the tests of the configuration of macOS only run here |
 | `security.yml` | pushes to `main`, pull requests, every Monday | CodeQL for the JavaScript and for the workflows, and a Trivy scan of the dependencies and of the files for secrets. The results are in the Security tab. Both leave out the connectors (`src/web/mjs/connectors`): for CodeQL that is set in `.github/codeql/codeql-config.yml`, for Trivy in `skip-dirs` of the workflow |
-| `release.yml` | tags `vX.Y.Z`, by hand | waits for CI and Security of the tagged commit and stops unless they passed; the installers (the version is the tag) and their tests; only when all passed, release notes and the GitHub release with the installers; the version of the tag committed to the default branch; the AUR package when that is switched on |
-| `build-app.yml` | `release.yml`, by hand | builds the installers of Windows, macOS and Linux (the Debian and the RPM packages on two runners, `node build-app.js linux:deb` and `linux:rpm`) and the package of Arch Linux, runs the end-to-end tests on the package of each runner (`pnpm run test:package`; for Linux on the runner of the Debian packages, the application in the RPM packages is the same), and uploads the packages as artifacts (only the `.deb`, `.rpm`, `.exe`, `.zip`, `.dmg` and `.pkg.tar.zst` files) |
+| `release.yml` | tags `vX.Y.Z`, by hand | waits for CI and Security of the tagged commit and stops unless they passed; the installers (the version is the tag) and their tests; only when all passed, release notes and the GitHub release with the installers; the installers of macOS, optional, added to the release when they are built; the version of the tag committed to the default branch; the AUR package when that is switched on |
+| `build-app.yml` | `release.yml`, by hand | builds the installers of Windows, macOS (optional: its job may fail without failing the workflow; input `platforms`: `all`, `main` or `macos`) and Linux (the Debian and the RPM packages on two runners, `node build-app.js linux:deb` and `linux:rpm`) and the package of Arch Linux, runs the end-to-end tests on the package of each runner (`pnpm run test:package`; for Linux on the runner of the Debian packages, the application in the RPM packages is the same), and uploads the packages as artifacts (only the `.deb`, `.rpm`, `.exe`, `.zip`, `.dmg` and `.pkg.tar.zst` files) |
 
 A push builds the web part and nothing else: **installers are built for tags only** (or by hand from the Actions tab,
 to try the packagers). Nothing runs twice. The checks that are the same on every system run once, and the web part is
@@ -36,16 +37,20 @@ build, or a run from the Actions tab on a branch) carries the version that the f
 
 1. checks the form of the tag, and waits for the latest runs of `ci.yml` and `security.yml` of the tagged commit
    (pushed to a branch, not only docs): it stops when one did not pass, or when CI did not run for the commit;
-2. builds the installers from the tag (it calls `build-app.yml`: a runner of each of Windows and macOS, two of Linux
-   for the Debian and the RPM packages, and the official Arch Linux image), and the end-to-end tests run on the package
-   of each runner;
+2. builds the installers from the tag (it calls `build-app.yml`: a runner of Windows, two of Linux for the Debian and
+   the RPM packages, and the official Arch Linux image), and the end-to-end tests run on the package of each runner. The
+   installers of macOS are built at the same time on their own, and the release does not wait for them: when they are
+   built they are added to the release (job "macOS installers (optional)"), otherwise the run says so and a run by hand
+   with the tag adds them later;
 3. only when all of them succeeded, writes the release notes with git-cliff from the conventional commit messages
    since the previous `v` tag (`cliff.toml`; groups: features, bug fixes, performance, refactoring, documentation,
    build/CI/tests, maintenance; commits that are not conventional are left out), and creates the GitHub release with
    those notes and the installers (or updates it), as the latest release, which the rolling `web-<channel>` releases
-   of the web part must not take over: `.exe` and `.zip` for Windows, `.deb` and `.rpm` for Linux and `.dmg` for macOS,
+   of the web part must not take over: `.exe` and `.zip` for Windows, `.deb` and `.rpm` for Linux and `.dmg` for macOS
+   (when they were built),
    each for x86-64 and ARM64, and one `.pkg.tar.zst` for Arch Linux (the same package for every architecture, it runs
-   on the `electron` package of the system). A failed check or installer leaves no release behind;
+   on the `electron` package of the system). A failed check or installer leaves no release behind (but macOS, which is
+   optional);
 4. publishes [the AUR package](#aur-package) `rakkomik-bin`, when that is switched on;
 5. when the release is made, commits the version of the tag to the two files on the default branch
    (`chore(release): set the version to X.Y.Z`, by `github-actions[bot]`), so that they say which release was the last.

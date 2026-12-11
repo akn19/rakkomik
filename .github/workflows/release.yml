@@ -5,11 +5,15 @@
 # edited by hand. This is the only workflow that builds installers, and a release is only made when everything passed.
 # Pushing the tag
 #   1. waits for the runs of the other workflows (CI, Security) of the tagged commit and stops unless all of them
-#      passed: the code is not checked twice, the runs of the push of the commit are the checks of the release,
-#   2. builds the installers of Windows, Linux and macOS and the Arch package (build-app.yml), and tries each of them
-#      with the end-to-end tests,
+#      passed: the code is not checked twice, the runs of the push of the commit are the checks of the release (the
+#      unit tests of macOS, macos.yml, are optional and not waited for),
+#   2. builds the installers of Windows and Linux and the Arch package (build-app.yml), and tries each of them with the
+#      end-to-end tests,
 #   3. only when all of them passed: writes the release notes with git-cliff (cliff.toml) from the conventional commit
 #      messages and creates (or updates) the GitHub release with them and the installers,
+#   3b. builds the installers of macOS at the same time, which the release does not wait for: the runners of macOS are
+#      often not to be had for a quarter of an hour. They are added to the release when they are built, and a release
+#      without them says so in the run (publish them later by running this workflow by hand with the tag),
 #   4. publishes packaging/aur-bin to the AUR as the package `rakkomik-bin`, the Arch package of the release prebuilt,
 #      when that is switched on (see below),
 #   5. commits the version of the tag to the default branch, so that the two files there say which release was last
@@ -70,7 +74,8 @@ jobs:
         run: |
           sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
           echo "$TAG is the commit $sha"
-          latest='[.[] | select(.event == "push" and .workflowName != env.WORKFLOW)] | group_by(.workflowName) | map(max_by(.createdAt))'
+          # the unit tests of macOS are optional (macos.yml): a release does not wait for them
+          latest='[.[] | select(.event == "push" and .workflowName != env.WORKFLOW and .workflowName != "macOS (optional)")] | group_by(.workflowName) | map(max_by(.createdAt))'
           for attempt in $(seq 1 12); do
             runs=$(gh run list --commit "$sha" --limit 100 --json databaseId,workflowName,event,createdAt --jq "$latest")
             if jq -e 'any(.[]; .workflowName == "CI")' <<< "$runs" > /dev/null; then
@@ -106,6 +111,16 @@ jobs:
     uses: ./.github/workflows/build-app.yml
     with:
       ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      platforms: main
+
+  # optional: the release does not wait for it (see the top of this file)
+  installers-macos:
+    name: Installers (macOS, optional)
+    needs: checks
+    uses: ./.github/workflows/build-app.yml
+    with:
+      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      platforms: macos
 
   release:
     name: GitHub release
@@ -128,12 +143,15 @@ jobs:
           args: --verbose --latest --strip header
         env:
           OUTPUT: RELEASE_NOTES.md
+      # the installers of Windows, Linux and Arch: the ones of macOS come with the job macos when they are built
       - name: Download the installers
         uses: actions/download-artifact@v8
         with:
           pattern: installers-*
           merge-multiple: true
           path: installers
+      - name: Leave the installers of macOS to their job
+        run: rm -f installers/*.dmg
       # with files, gh makes the release as a draft and publishes it once they are uploaded
       - name: Create or update the GitHub release with the installers
         env:
@@ -146,6 +164,37 @@ jobs:
           else
             gh release create "$TAG" installers/* --verify-tag --title "$TAG" --notes-file RELEASE_NOTES.md --latest
           fi
+
+  macos:
+    name: macOS installers (optional)
+    # after the release, whatever came of the installers of macOS: without them the release stays as it is
+    if: always() && needs.release.result == 'success'
+    needs: [release, installers-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the installers of macOS
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: installers-macos-*
+          merge-multiple: true
+          path: installers
+      - name: Add them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILT: ${{ needs.installers-macos.result }}
+        run: |
+          shopt -s nullglob
+          files=(installers/*.dmg)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::warning::$TAG has no installers of macOS (their build: $BUILT). Run the Release workflow by hand with the tag to add them later."
+            exit 0
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
 
   version:
     name: Version in the repository

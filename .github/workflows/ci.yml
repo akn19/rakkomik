@@ -1,9 +1,10 @@
 # https://docs.github.com/actions/writing-workflows/workflow-syntax-for-github-actions
 #
 # What runs for every change. No installer is built here (release.yml does that, for tags only) and nothing runs
-# twice: the checks that do not depend on the operating system run once, the unit tests run on all three systems
-# (the tests of the configuration of a platform run on that platform only), and the web part is built once and handed
-# to the job that publishes it.
+# twice: the checks that do not depend on the operating system run once, the unit tests run on Linux and Windows (the
+# tests of the configuration of a platform run on that platform only), and the web part is built once and handed to the
+# job that publishes it. The unit tests of macOS are a workflow of their own (macos.yml), which nothing waits for: the
+# runners of macOS are often not to be had for a quarter of an hour.
 
 name: CI
 
@@ -34,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     # a run takes a few minutes: a step that hangs must not hold the runner for the six hours of the default
     timeout-minutes: 30

@@ -5,6 +5,8 @@
 # the Actions tab to try the packagers without a release. The code is not checked again (lint, unit tests): ci.yml
 # did that when the commit was pushed. The packages are tried before they are kept: the end-to-end tests of the
 # interface run on the package of the runner's architecture (scripts/test-package.js).
+# macOS is optional: its job may fail (or wait for a runner until GitHub cancels it) without failing the workflow, and
+# release.yml builds it on its own and adds it to a release that does not wait for it.
 
 name: Build Desktop Installers
 
@@ -17,6 +19,10 @@ on:
         description: 'Git ref to build, e.g. refs/tags/v1.0.0 (the ref of the run when empty)'
         type: string
         default: ''
+      platforms:
+        description: 'all, main (Windows, Linux, Arch) or macos'
+        type: string
+        default: all
 
 permissions:
   contents: read
@@ -27,21 +33,20 @@ jobs:
       # the installers of the other systems are worth having when one packager fails
       fail-fast: false
       matrix:
-        # Linux on two runners: the Debian and the RPM packages took ten minutes one after the other. The application in
-        # them is the same, so the end-to-end tests run on the runner of the Debian packages only.
-        include:
-          - os: windows-latest
-          - os: ubuntu-latest
-            target: linux:deb
-            packages: deb
-            tools: fakeroot lintian unzip xvfb
-          - os: ubuntu-latest
-            target: linux:rpm
-            packages: rpm
-            tools: fakeroot rpm unzip
-          - os: macos-latest
+        # The systems that the run asks for (input `platforms`; a run by hand gets all of them). Linux on two runners:
+        # the Debian and the RPM packages took ten minutes one after the other; the application in them is the same, so
+        # the end-to-end tests run on the runner of the Debian packages only. macOS is optional: its job may fail without
+        # failing the workflow (see the top of this file). A matrix of `include` only is chosen whole, because `exclude`
+        # cannot take an `include` entry out.
+        include: >-
+          ${{ fromJSON(
+            inputs.platforms == 'macos' && '[{"os":"macos-latest","optional":true}]'
+            || inputs.platforms == 'main' && '[{"os":"windows-latest"},{"os":"ubuntu-latest","target":"linux:deb","packages":"deb","tools":"fakeroot lintian unzip xvfb"},{"os":"ubuntu-latest","target":"linux:rpm","packages":"rpm","tools":"fakeroot rpm unzip"}]'
+            || '[{"os":"windows-latest"},{"os":"ubuntu-latest","target":"linux:deb","packages":"deb","tools":"fakeroot lintian unzip xvfb"},{"os":"ubuntu-latest","target":"linux:rpm","packages":"rpm","tools":"fakeroot rpm unzip"},{"os":"macos-latest","optional":true}]'
+          ) }}
     name: ${{ matrix.os }}${{ matrix.packages && format(' ({0})', matrix.packages) || '' }}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.optional == true }}
     # the slowest system takes a quarter of an hour: a packager or a test that hangs must not hold the runner for hours
     timeout-minutes: 45
     steps:
@@ -103,6 +108,7 @@ jobs:
   # for every architecture (`any`): it runs on the electron package of the system.
   arch:
     name: archlinux
+    if: inputs.platforms != 'macos'
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     timeout-minutes: 20
