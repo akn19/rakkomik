@@ -471,6 +471,16 @@ describe('HeaderSurgery', () => {
                     'a=1; Secure; SameSite=None',
                 ],
                 [
+                    'the cookie of a check of Cloudflare, which is partitioned (only sent where its website is the top-level page)',
+                    'cf_clearance=x; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=mgkomik.cc',
+                    'cf_clearance=x; HttpOnly; Secure; Path=/; Domain=mgkomik.cc; SameSite=None',
+                ],
+                [
+                    'a partitioned cookie, in any case',
+                    'a=1; partitioned; Secure',
+                    'a=1; Secure; SameSite=None',
+                ],
+                [
                     'a cookie that is Secure already, in any case',
                     'a=1; SECURE; SameSite=Lax',
                     'a=1; SECURE; SameSite=None',

@@ -60,10 +60,13 @@ class CookieJar {
             cookies = [cookies];
         }
         for (let index in cookies) {
+            // A Partitioned cookie (CHIPS) is only sent where its website is the top-level page: the cf_clearance that a
+            // check of Cloudflare grants comes so (2026-12), and the renderer (hakuneko://) would never send it back, so
+            // every request after the check met the check again. Unpartitioned, it is sent from anywhere, as SameSite=None.
             const parts = cookies[index]
                 .split(';')
                 .map((part) => part.trim())
-                .filter((part) => !/^SameSite=/i.test(part));
+                .filter((part) => !/^SameSite=/i.test(part) && !/^Partitioned$/i.test(part));
             // Chromium keeps a SameSite=None cookie only when it is Secure as well
             if (!parts.some((part) => /^Secure$/i.test(part))) {
                 parts.push('Secure');
