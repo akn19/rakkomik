@@ -1,6 +1,41 @@
 import Connector from '../../engine/Connector.mjs';
 import Manga from '../../engine/Manga.mjs';
 
+/*
+ * WEBTOON (webtoons.com) follows the Webtoons.com extension of Keiyoushi (src/all/webtoons of keiyoushi/extensions-source,
+ * 2026-12): the episodes of a title come from the API of the mobile website in one request, the pages from the
+ * `#_imageList` of the viewer, and the cookies say that the age and the consent were confirmed. A viewer without that list
+ * (motion toons, translations) is read in a window, as before. Websites of the same make on another host (DongMan Manhua)
+ * keep the pages of their own list.
+ */
+
+const WEBTOONS = 'https://www.webtoons.com';
+const MOBILE = 'https://m.webtoons.com';
+
+// the language of the website as the address names it, as the API names it, and as the cookie `locale` names it
+const LANGUAGES = {
+    zh: { code: 'zh-hant', locale: 'zh_TW' },
+    'zh-hant': { code: 'zh-hant', locale: 'zh_TW' },
+};
+
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+
+/**
+ * The text of a title of the API, whose characters may be HTML entities (`&amp;`, `&#39;`, ...).
+ */
+export function unescapeEntities(text) {
+    return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, name) => {
+        if (name[0] === '#') {
+            const code =
+                name[1] === 'x' || name[1] === 'X'
+                    ? parseInt(name.slice(2), 16)
+                    : parseInt(name.slice(1), 10);
+            return Number.isFinite(code) ? String.fromCodePoint(code) : entity;
+        }
+        return ENTITIES[name.toLowerCase()] ?? entity;
+    });
+}
+
 export default class LineWebtoon extends Connector {
     constructor() {
         super();
@@ -29,9 +64,36 @@ export default class LineWebtoon extends Connector {
         return '/img/connectors/linewebtoon';
     }
 
+    // the episode API and the list of images of the viewer are the ones of webtoons.com
+    get _isWebtoons() {
+        return this.baseURL === WEBTOONS;
+    }
+
+    get _language() {
+        const path = new URL(this.url).pathname.split('/').filter(Boolean)[0] || 'en';
+        return LANGUAGES[path] || { code: path, locale: path };
+    }
+
+    /**
+     * A request with the cookies of a visitor who confirmed the age and the consent (webtoons.com), and the given referrer.
+     */
+    _request(url, referer) {
+        const request = new Request(url, this.requestOptions);
+        if (this._isWebtoons) {
+            request.headers.set(
+                'x-cookie',
+                `ageGatePass=true; locale=${this._language.locale}; needGDPR=false; needCCPA=false; pagGDPR=true`,
+            );
+        }
+        if (referer) {
+            request.headers.set('x-referer', referer);
+        }
+        return request;
+    }
+
     async _getMangaFromURI(uri) {
         await this.wait(this.config.throttle.value);
-        let request = new Request(uri, this.requestOptions);
+        let request = this._request(uri);
         let data = await this.fetchDOM(request, 'head meta[property="og:title"]');
         let id = uri.pathname + uri.search;
         let title = data[0].content.trim();
@@ -63,7 +125,45 @@ export default class LineWebtoon extends Connector {
         });
     }
 
+    /**
+     * The episodes of a title from the API of the mobile website, the newest first (Keiyoushi: fetchChapterList).
+     */
+    async _getEpisodes(manga) {
+        const address = new URL(manga.id, this.baseURL);
+        const titleNo = address.searchParams.get('title_no') || address.searchParams.get('titleNo');
+        if (!titleNo) {
+            throw new Error(`The address "${manga.id}" names no title of ${this.label}!`);
+        }
+        const path = address.pathname.split('/').filter(Boolean);
+        // the addresses of the old pattern: /episodeList?titleNo=1049 and /challenge/episodeList?titleNo=304446
+        const canvas = path[0] === 'challenge' || path[1] === 'canvas';
+        const uri = new URL(`/api/v1/${canvas ? 'canvas' : 'webtoon'}/${titleNo}/episodes`, MOBILE);
+        uri.searchParams.set('pageSize', 99999);
+        if (canvas) {
+            uri.searchParams.set('readingLanguageCode', this._language.code);
+        }
+        await this.wait(this.config.throttle.value);
+        const { result } = await this.fetchJSON(this._request(uri, MOBILE + '/'), 2);
+        return result.episodeList
+            .map(({ episodeNo, episodeTitle, viewerLink }) => ({
+                id: this.getRootRelativeOrAbsoluteLink(viewerLink, this.baseURL),
+                // as the list of the website shows it ("#494 - EPISODE 491"): the files of downloaded episodes keep their names
+                title: `#${episodeNo} - ${unescapeEntities(episodeTitle).trim()}`,
+                language: '',
+            }))
+            .reverse();
+    }
+
     async _getChapterList(manga, callback) {
+        if (this._isWebtoons) {
+            try {
+                callback(null, await this._getEpisodes(manga));
+            } catch (error) {
+                console.error(error, manga);
+                callback(error, undefined);
+            }
+            return;
+        }
         try {
             let chapterList = [];
             let uri = new URL(manga.id, this.baseURL);
@@ -87,7 +187,35 @@ export default class LineWebtoon extends Connector {
         }
     }
 
+    /**
+     * The images of a viewer of webtoons.com, from its page (Keiyoushi: getPageList); none for a viewer that has no list of
+     * images (motion toons, translations), which is read in a window.
+     */
+    async _getImages(chapter) {
+        await this.wait(this.config.throttle.value);
+        const request = this._request(new URL(chapter.id, this.baseURL), this.baseURL + '/');
+        // the images of a page are `source` elements for a connector (see Connector.createDOM)
+        const images = await this.fetchDOM(request, 'div#_imageList > source[data-url]');
+        return images.map((image) => new URL(image.dataset.url, this.baseURL).href);
+    }
+
     async _getPageList(manga, chapter, callback) {
+        if (this._isWebtoons) {
+            try {
+                const images = await this._getImages(chapter);
+                if (images.length > 0) {
+                    callback(
+                        null,
+                        images.map((image) => this.createConnectorURI(image)),
+                    );
+                    return;
+                }
+            } catch (error) {
+                console.error(error, chapter);
+                callback(error, undefined);
+                return;
+            }
+        }
         try {
             // https://www.webtoons.com/id/horror/guidao/prolog/viewer?title_no=874&episode_no=1
             let script = `
@@ -164,7 +292,7 @@ export default class LineWebtoon extends Connector {
                     }
                 });
             `;
-            let request = new Request(this.baseURL + chapter.id, this.requestOptions);
+            let request = this._request(this.baseURL + chapter.id);
             // NOTE: `engine/Request.mjs` injects a server cookie to prevent client side age confirmation which is checked on the website
 
             await this.wait(this.config.throttle.value);
