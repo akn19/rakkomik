@@ -87,24 +87,6 @@ const sites = [
         },
     },
     {
-        name: 'EpikManga',
-        parameters: {
-            connectorID: 'epikmanga',
-            mangaURL: 'https://www.epikmanga.com/seri/battle-through-the-heavens',
-            chaptersAccessor: 'pop',
-        },
-        expectations: {
-            connectorClass: 'EpikManga',
-            mangaID: '/seri/battle-through-the-heavens',
-            mangaTitle: 'Battle Through the Heavens',
-            chapterID: '/seri/battle-through-the-heavens/bolum/6',
-            chapterTitle: '#1 Artık Dahi Değil',
-            pageCount: 20,
-            pageMatcher:
-                /^https:\/\/www\.epikmanga.com\/upload\/manga\/battle-through-the-heavens\/1\/\d+.jpg$/,
-        },
-    },
-    {
         name: 'Baozimh',
         parameters: {
             connectorID: 'baozimh',

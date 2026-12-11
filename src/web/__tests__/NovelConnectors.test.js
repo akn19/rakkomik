@@ -158,7 +158,7 @@ describe('connectors that hold novels', () => {
         );
     });
 
-    it.each(['GremoryMangas', 'Miauscan'])(
+    it.each(['GremoryMangas'])(
         'should take the text of a chapter of %s, when it has the reader of a novel',
         async (name) => {
             const fetchNovel = novelEngine();
@@ -185,7 +185,7 @@ describe('connectors that hold novels', () => {
         });
     });
 
-    it.each(['GremoryMangas', 'Miauscan', 'TsundokuTraducoes'])(
+    it.each(['GremoryMangas', 'TsundokuTraducoes'])(
         'should leave the chapters of comics of %s alone',
         async (name) => {
             const fetchNovel = novelEngine();

@@ -1,21 +1,22 @@
-import Connector from '../engine/Connector.mjs';
-import Manga from '../engine/Manga.mjs';
+import Connector from '../../engine/Connector.mjs';
+import Manga from '../../engine/Manga.mjs';
 import {
     sha256Hex,
     hexToBytes,
     base64ToBytes,
     bytesToUtf8,
     aesCbcDecrypt,
-} from '../engine/Crypto.mjs';
+} from '../../engine/Crypto.mjs';
 
+// The make of GManga (gmanga.me, which is gone): MangaTales runs on it
 export default class GManga extends Connector {
     constructor() {
         super();
-        super.id = 'gmanga';
-        super.label = 'GManga';
-        this.tags = ['manga', 'webtoon', 'arabic'];
-        this.url = 'https://gmanga.me';
-        this.apiurl = 'https://api.gmanga.me';
+        super.id = undefined;
+        super.label = undefined;
+        this.tags = [];
+        this.url = undefined;
+        this.apiurl = undefined;
 
         this.mangaSearch = {
             title: '',

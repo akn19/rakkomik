@@ -1,4 +1,4 @@
-import GManga from './GManga.mjs';
+import GManga from './templates/GManga.mjs';
 
 export default class MangaTales extends GManga {
     constructor() {
