@@ -1,5 +1,8 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+// ReYume (www.re-yume.my.id): a Blogger blog with the theme ZeistManga, as the ReYume extension of Keiyoushi reads it (src/id/inazumanga
+// of keiyoushi/extensions-source, 2026-12): the series and the chapters from the feeds of their labels, the pages from the raw
+// content of a chapter (textarea#zeist-raw-data).
 export default class Reyume extends Connector {
     constructor() {
         super();
@@ -10,82 +13,65 @@ export default class Reyume extends Connector {
     }
 
     async _getMangas() {
-        const mangalist = [];
-        const request = new Request(
-            new URL(
-                '/feeds/posts/default/-/Series?orderby=published&alt=json&max-results=999',
-                this.url,
-            ),
-            this.requestOptions,
-        );
-        const { feed } = await this.fetchJSON(request);
-        feed.entry.map((manga) => {
+        return (await this._feedOf('Series')).map((manga) => {
             const goodLink = manga.link.find((link) => link.rel === 'alternate');
-            mangalist.push({
-                id: this.getRootRelativeOrAbsoluteLink(goodLink.href, request.url),
+            return {
+                id: this.getRootRelativeOrAbsoluteLink(goodLink.href, this.url),
                 title: goodLink.title.trim(),
-            });
+            };
         });
-        return mangalist;
+    }
+
+    /**
+     * The entries of the feed of a label of the blog, 500 at a time (the most that Blogger hands out at once).
+     */
+    async _feedOf(label) {
+        const entries = [];
+        for (let start = 1; ; start += 500) {
+            const uri = new URL(`/feeds/posts/default/-/${encodeURIComponent(label)}`, this.url);
+            uri.searchParams.set('orderby', 'published');
+            uri.searchParams.set('alt', 'json');
+            uri.searchParams.set('start-index', start);
+            uri.searchParams.set('max-results', 500);
+            const { feed } = await this.fetchJSON(new Request(uri, this.requestOptions));
+            const page = feed.entry || [];
+            entries.push(...page);
+            if (page.length < 500) {
+                return entries;
+            }
+        }
     }
 
     async _getChapters(manga) {
-        let request = new Request(new URL(manga.id, this.url), this.requestOptions);
-        const mangaid = await Engine.Request.fetchUI(request, 'clwd.settings.cat');
-
-        request = new Request(
-            new URL(
-                '/feeds/posts/default/-/' +
-                    mangaid +
-                    '?orderby=published&alt=json&max-results=9999',
-                this.url,
-            ),
-            this.requestOptions,
-        );
-        const { feed } = await this.fetchJSON(request);
-
-        const chapterslist = feed.entry
+        // the label of the chapters is the one that the page of the series checks: clwd.run('<label>') (ZeistManga)
+        const response = await fetch(new Request(new URL(manga.id, this.url), this.requestOptions));
+        const html = await response.text();
+        const found = html.match(/clwd\.run\(\s*(['"])((?:\\.|(?!\1).)+)\1\s*\)/);
+        const label = found ? found[2].replace(/\\(.)/g, '$1') : manga.title;
+        return (await this._feedOf(label))
             .map((entry) => {
                 const goodLink = entry.link.find((link) => link.rel === 'alternate');
                 return {
-                    id: this.getRootRelativeOrAbsoluteLink(goodLink.href, request.url),
+                    id: this.getRootRelativeOrAbsoluteLink(goodLink.href, this.url),
                     title: goodLink.title.replace(manga.title, '').trim(),
                 };
             })
-            .filter((chap) => chap.id != manga.id);
-        return chapterslist;
-    }
-
-    async _getChapterListFromPages(manga, mangaid) {
-        const request = new Request(
-            new URL(
-                '/feeds/posts/default/-/' + mangaid + '?orderby=published&alt=json&max-results=999',
-                this.url,
-            ),
-            this.requestOptions,
-        );
-        const { feed } = await this.fetchJSON(request);
-
-        const chapterslist = feed.entry
-            .map((entry) => {
-                const goodLink = entry.link.find((link) => link.rel === 'alternate');
-                return {
-                    id: this.getRootRelativeOrAbsoluteLink(goodLink.href, request.url),
-                    title: goodLink.title.replace(/.*(?=Chapter)/g, '').trim(),
-                };
-            })
-            .filter((chap) => chap.id != manga.id);
-        return chapterslist;
+            .filter((chapter) => chapter.id != manga.id);
     }
 
     async _getPages(chapter) {
-        const scriptPages = `
-            new Promise(resolve => {
-                resolve([...document.querySelectorAll('article#reader img')].map(img => img.src));
-            });
-        `;
+        // the reader is built from the raw content of the post, which the page keeps in a textarea (Keiyoushi: ReYume)
         const request = new Request(new URL(chapter.id, this.url), this.requestOptions);
-        return await Engine.Request.fetchUI(request, scriptPages);
+        const [raw] = await this.fetchDOM(request, 'textarea#zeist-raw-data');
+        if (!raw) {
+            throw new Error(`The chapter "${chapter.title}" holds no pages!`);
+        }
+        const content = this.createDOM(raw.value || raw.textContent);
+        // the images of the content are `source` elements for a connector (see Connector.createDOM)
+        return [...content.querySelectorAll('.separator source, .separator img')]
+            .map((image) => image.getAttribute('src') || image.dataset.src)
+            .filter(Boolean)
+            .map((link) => this.getAbsolutePath(link, request.url));
     }
 
     async _getMangaFromURI(uri) {
