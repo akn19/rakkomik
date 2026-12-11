@@ -42,9 +42,11 @@ function pageLink(page, connectorID) {
     const payload = JSON.parse(
         Buffer.from(decodeURIComponent(page.split('payload=')[1]), 'base64').toString(),
     );
-    return connectorID === 'mangadex'
-        ? payload.networkNode + payload.hash + '/' + payload.file
-        : payload.url;
+    if (connectorID === 'mangadex') {
+        return payload.networkNode + payload.hash + '/' + payload.file;
+    }
+    // Softkomik keeps the host of the chapter and the path of the image apart
+    return payload.url || `${payload.host}/${payload.image}`;
 }
 
 const sites = [
@@ -219,6 +221,23 @@ const sites = [
             chapterTitle: 'Chapter 1',
             pageCount: 20,
             pageMatcher: /^https:\/\/[^/]+\/.+\.(webp|jpe?g|png)/,
+        },
+    },
+    {
+        name: 'Softkomik',
+        parameters: {
+            connectorID: 'softkomik',
+            mangaURL: 'https://softkomik.app/lookism-bahasa-indonesia',
+            chaptersAccessor: { id: '/lookism-bahasa-indonesia/chapter/638' },
+        },
+        expectations: {
+            connectorClass: 'Softkomik',
+            mangaID: '/lookism-bahasa-indonesia',
+            mangaTitle: 'Lookism',
+            chapterID: '/lookism-bahasa-indonesia/chapter/638',
+            chapterTitle: 'Chapter 638',
+            pageCount: 188,
+            pageMatcher: /^https:\/\/(psy1|image)\.komik\.im\/.+\.(webp|jpe?g|png)$/,
         },
     },
     {
