@@ -191,7 +191,7 @@ const sites = [
         name: 'Comix',
         parameters: {
             connectorID: 'comixto',
-            mangaURL: 'https://comix.to/title/k7yg7-the-spark-in-your-eyes',
+            mangaURL: 'https://comix.li/title/k7yg7-the-spark-in-your-eyes',
             chaptersAccessor: { id: '/title/k7yg7-the-spark-in-your-eyes/2536461-chapter-66' },
         },
         expectations: {
