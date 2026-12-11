@@ -104,7 +104,9 @@ test.describe('startup', () => {
         expect(marks['rk:shell']).toBeLessThan(2000);
         await connectorsReady(page);
         const total = await page.evaluate(() => Engine.Connectors.length);
-        expect(total).toBeGreaterThan(900);
+        // the whole list and not a part of it: some 900 connectors (897 on 2026-12-12, after the ones of websites that are
+        // gone were removed), with room for more removals
+        expect(total).toBeGreaterThan(800);
         const readyMarks = await page.evaluate(
             () => performance.getEntriesByName('rk:connectors')[0].startTime,
         );
