@@ -6,7 +6,7 @@ export default class HadesNoFansub extends WordPressMadara {
         super.id = 'hadesnofansub';
         super.label = 'Hades No Fansub';
         this.tags = ['webtoon', 'spanish'];
-        this.url = 'https://mangareaderpro.com';
-        this.path = '/es';
+        this.url = 'https://lectorhades.latamtoon.com';
+        this.chapterMode = 'ajax';
     }
 }

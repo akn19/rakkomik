@@ -1,6 +1,11 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * HentaiHand, as the HentaiHand extension of Keiyoushi reads it (src/all/hentaihand on the hentaihand theme of
+ * keiyoushi/extensions-source, 2026-12) and HaruNeko does: everything comes from the API of the website, a comic is
+ * /en/comic/<slug> (api/comics/<slug>) with one chapter, its pages are api/comics/<slug>/images.
+ */
 export default class HentaiHand extends Connector {
     constructor() {
         super();
@@ -10,51 +15,43 @@ export default class HentaiHand extends Connector {
         this.url = 'https://hentaihand.com';
     }
 
+    // nothing to prepare: the API needs no cookies, and fetch() passes an anti-bot check on its own
+    async _initializeConnector() {}
+
+    async _fetchAPI(path) {
+        const headers = new Headers(this.requestOptions.headers);
+        headers.set('accept', 'application/json');
+        headers.set('x-referer', this.url + '/');
+        return this.fetchJSON(
+            new Request(new URL('/api/comics/' + path, this.url), {
+                ...this.requestOptions,
+                headers,
+            }),
+        );
+    }
+
+    // `/en/comic/<slug>`: the slug
+    _slugOf(path) {
+        return path.split('/').filter(Boolean).pop();
+    }
+
     async _getMangaFromURI(uri) {
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div#info-block div#info h1');
-        let id = uri.pathname + uri.search;
-        let title = data[0].innerText.trim();
-        return new Manga(this, id, title);
+        const data = await this._fetchAPI(encodeURIComponent(this._slugOf(uri.pathname)));
+        return new Manga(this, '/en/comic/' + data.slug, data.title.trim());
     }
 
-    async _getMangaList(callback) {
-        try {
-            throw new Error(
-                'This website does not provide a manga list, please copy and paste the URL containing the images directly from your browser into HakuNeko.',
-            );
-        } catch (error) {
-            console.error(error, this);
-            callback(error, undefined);
-        }
+    async _getMangas() {
+        throw new Error(
+            'This website does not provide a manga list, please copy and paste the URL containing the images directly from your browser into HakuNeko.',
+        );
     }
 
-    async _getChapterList(manga, callback) {
-        try {
-            callback(null, [Object.assign({ language: '' }, manga)]);
-        } catch (error) {
-            console.error(error, manga);
-            callback(error, undefined);
-        }
+    async _getChapters(manga) {
+        return [{ id: manga.id, title: manga.title, language: '' }];
     }
 
-    async _getPageList(manga, chapter, callback) {
-        try {
-            let request = new Request(this.url + chapter.id, this.requestOptions);
-            let data = await this.fetchDOM(
-                request,
-                'div#thumbnail-container a.gallerythumb source',
-            );
-            let pageList = data.map((element) => {
-                let path = element.dataset['src'].split('/');
-                let file = path.pop();
-                path.push('full', file.replace('t.', '.'));
-                return path.join('/');
-            });
-            callback(null, pageList);
-        } catch (error) {
-            console.error(error, chapter);
-            callback(error, undefined);
-        }
+    async _getPages(chapter) {
+        const data = await this._fetchAPI(encodeURIComponent(this._slugOf(chapter.id)) + '/images');
+        return data.images.map((image) => image.source_url);
     }
 }

@@ -8,6 +8,8 @@ export default class OmegaScans extends HeanCms {
         this.tags = ['webtoon', 'scanlation', 'english', 'hentai'];
         this.url = 'https://omegascans.org';
         this.api = 'https://api.omegascans.org';
+        // the API answers one request per second
+        this.throttle = 1000;
         this.links = {
             login: 'https://omegascans.org/login',
         };

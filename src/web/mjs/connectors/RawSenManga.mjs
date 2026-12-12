@@ -1,6 +1,13 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
+/*
+ * Sen Manga (raw.senmanga.com), as the Sen Manga extension of Keiyoushi (src/ja/senmanga) and HaruNeko read it: the
+ * JSON of /api/ gives the list (directory?page=<n>), a manga with its chapters (manga/<slug>) and the images of a
+ * chapter (read/<slug>/<chapter>). A manga is kept as /<slug>, a chapter as /<slug>/<chapter>, as the website named
+ * them before it moved them under /manga/.
+ */
 export default class RawSenManga extends Connector {
     constructor() {
         super();
@@ -11,59 +18,50 @@ export default class RawSenManga extends Connector {
         this.links = {
             login: 'https://raw.senmanga.com/login',
         };
+        this.requestOptions.headers.set('x-referer', this.url + '/');
         this.requestOptions.headers.set('x-cookie', 'viewer=1');
     }
 
+    async _api(path) {
+        return this.fetchJSON(
+            new Request(new URL('/api/' + path, this.url), this.requestOptions),
+            3,
+        );
+    }
+
     async _getMangaFromURI(uri) {
-        const request = new Request(uri, this.requestOptions);
-        const id = uri.pathname;
-        const title = (await this.fetchDOM(request, 'div.desc h1.series'))[0].textContent.trim();
-        return new Manga(this, id, title);
+        // /manga/<slug>/chapter-<n>/, or /<slug>/<n> as the website named it before
+        const segments = uri.pathname.split('/').filter(Boolean);
+        const slug = segments[0] === 'manga' ? segments[1] : segments[0];
+        const data = await this._api('manga/' + encodeURIComponent(slug));
+        return new Manga(this, '/' + data.slug, data.title.trim());
     }
 
     async _getMangas() {
-        let mangaList = [];
-        let request = new Request(this.url + '/directory', this.requestOptions);
-        let data = await this.fetchDOM(
-            request,
-            'div.content ul.pagination li:nth-last-of-type(2) a.page-link',
-        );
-        let pageCount = parseInt(data[0].textContent.trim());
-        for (let page = 1; page <= pageCount; page++) {
-            let mangas = await this._getMangasFromPage(page);
-            mangaList.push(...mangas);
-        }
-        return mangaList;
-    }
-
-    async _getMangasFromPage(page) {
-        let request = new Request(this.url + '/directory?page=' + page, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.content div.mng');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element.querySelector('a'), this.url),
-                title: element.querySelector('div.series-title').textContent.trim(),
-            };
+        const page = (number) => this._api('directory?page=' + number);
+        const first = await page(1);
+        const rest = await inParallel(pagesFrom(2, first.totalPages || 1), page, {
+            concurrency: 2,
+            perSecond: 2,
         });
+        const seen = new Set();
+        return [first, ...rest]
+            .flatMap((data) => data.series || [])
+            .map((manga) => ({ id: '/' + manga.slug, title: manga.title.trim() }))
+            .filter((manga) => !seen.has(manga.id) && seen.add(manga.id));
     }
 
     async _getChapters(manga) {
-        let request = new Request(this.url + manga.id, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.content ul.chapter-list li > a.series');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.text.trim(),
-                language: '',
-            };
-        });
+        const data = await this._api('manga' + manga.id);
+        return (data.chapterList || []).map((chapter) => ({
+            id: `/${data.slug}/${chapter.url}`,
+            title: chapter.title.trim(),
+            language: '',
+        }));
     }
 
     async _getPages(chapter) {
-        const request = new Request(this.url + chapter.id, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.reader source.picture');
-        return data
-            .filter((picture) => !picture.src.includes('histats'))
-            .map((picture) => this.getRootRelativeOrAbsoluteLink(picture, this.url));
+        const { pages } = await this._api('read' + chapter.id);
+        return (pages || []).map((link) => this.getAbsolutePath(link, this.url));
     }
 }

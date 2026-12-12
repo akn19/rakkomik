@@ -97,7 +97,7 @@ describe('connectors that hold novels', () => {
         )._getPages({ id: '/series/story/chapter-1' });
         expect(pages).toHaveLength(1);
         expect(fetchNovel).toHaveBeenCalledWith(
-            request('https://saikaiscans.net/series/story/chapter-1'),
+            request('https://housesaikai.net/series/story/chapter-1'),
             'div#leitor-serie-body',
         );
     });

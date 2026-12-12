@@ -6,6 +6,8 @@ export default class CovenScan extends WordPressMadara {
         super.id = 'covenscan';
         super.label = 'Coven Scan';
         this.tags = ['manga', 'webtoon', 'portuguese', 'scanlation'];
-        this.url = 'https://cvnscan.com';
+        this.url = 'https://covendasbruxonas.com';
+        this.listMode = 'archive';
+        this.chapterMode = 'ajax';
     }
 }

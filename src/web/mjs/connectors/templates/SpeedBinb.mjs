@@ -1,5 +1,47 @@
 import Connector from '../../engine/Connector.mjs';
 
+/*
+ * SpeedBinb: the reader of many Japanese stores and publishers. A reader page (`#content`) either names the images and
+ * their tiles itself (`data-ptimg`, v01.6061), or the address of its API (`data-ptbinb`, bibGetCntntInfo), which answers
+ * with the server of the pages and the keys of their tiles. `_getPagesFromReader` and `_getPagesFromContentInfo` follow
+ * the reader library of the extensions of Keiyoushi (lib/speedbinb); the older readers keep their own steps below.
+ */
+
+// the ServerType of an answer of bibGetCntntInfo: how the content and the images are asked for
+const SERVER_SBC = 0;
+const SERVER_DIRECT = 1;
+const SERVER_REST = 2;
+
+// the ViewMode of a trial, whose images only come in the low quality
+const VIEW_MODE_TRIALS = [2, 3];
+
+/**
+ * The parameters of a reader address (u0 to u9) go with every request of its API: they name the store and the user.
+ * @param {URL} from
+ * @param {URL} to
+ * @returns {URL} to
+ */
+function copyKeyParameters(from, to) {
+    for (let index = 0; index <= 9; index++) {
+        const value = from.searchParams.get('u' + index);
+        if (value !== null) {
+            to.searchParams.set('u' + index, value);
+        }
+    }
+    return to;
+}
+
+/**
+ * Adds a path to the path of an address, with one slash between them.
+ * @param {URL} url
+ * @param {string} path
+ * @returns {URL} url
+ */
+function appendPath(url, path) {
+    url.pathname = url.pathname.replace(/\/*$/, '/') + path.replace(/^\/+/, '');
+    return url;
+}
+
 export default class SpeedBinb extends Connector {
     constructor() {
         super();
@@ -10,91 +52,328 @@ export default class SpeedBinb extends Connector {
     }
 
     /**
-     *
+     * The pages of a chapter whose id is the address of a reader page of an older version (relative to `this.baseURL`).
      */
-    _getPageList(manga, chapter, callback) {
+    async _getPages(chapter) {
         this.baseURL = this.baseURL || this.url;
         const url = new URL(chapter.id, this.baseURL);
-        let request = new Request(url, this.requestOptions);
-        this.fetchDOM(request, 'div#content.pages')
-            .then((data) => {
-                data = data[0];
-                if (data.dataset['ptbinb'] && data.dataset['ptbinbCid']) {
-                    let uri = new URL(chapter.id, this.baseURL);
-                    uri.searchParams.set('cid', data.dataset['ptbinbCid']);
-                    return this._getPageList_v016113(
-                        uri.pathname + uri.search,
-                        data.dataset.ptbinb,
-                    );
-                }
-                if (
-                    data.dataset['ptbinb'] &&
-                    data.dataset.ptbinb.includes('bibGetCntntInfo') &&
-                    url.searchParams.get('u0') &&
-                    url.searchParams.get('u1')
-                ) {
-                    return this._getPageList_v016452(chapter.id, data.dataset.ptbinb);
-                }
-                if (
-                    data.dataset['ptbinb'] &&
-                    data.dataset.ptbinb.includes('bibGetCntntInfo') &&
-                    url.searchParams.get('u1')
-                ) {
-                    return this._getPageList_v016201(chapter.id, data.dataset.ptbinb);
-                }
-                if (data.dataset['ptbinb'] && data.dataset.ptbinb.includes('bibGetCntntInfo')) {
-                    return this._getPageList_v016130(chapter.id, data.dataset.ptbinb);
-                }
-                let imageConfigurtions = data.querySelectorAll('div[data-ptimg$="ptimg.json"]');
-                if (imageConfigurtions.length > 0) {
-                    // TODO: Use the response URL instead of the request URL (in case of redirection ...)
-                    return this._getPageList_v016061([...imageConfigurtions], request.url);
-                }
-
-                throw new Error('Unsupported version of SpeedBinb reader!');
-            })
-            .then((pageList) => callback(null, pageList))
-            .catch((error) => {
-                console.error(error, chapter);
-                callback(error, undefined);
-            });
+        const request = new Request(url, this.requestOptions);
+        const [data] = await this.fetchDOM(request, 'div#content.pages');
+        if (!data) {
+            throw new Error('Unsupported version of SpeedBinb reader!');
+        }
+        if (data.dataset['ptbinb'] && data.dataset['ptbinbCid']) {
+            const uri = new URL(chapter.id, this.baseURL);
+            uri.searchParams.set('cid', data.dataset['ptbinbCid']);
+            return this._getPageList_v016113(uri.pathname + uri.search, data.dataset.ptbinb);
+        }
+        if (
+            data.dataset['ptbinb'] &&
+            data.dataset.ptbinb.includes('bibGetCntntInfo') &&
+            url.searchParams.get('u0') &&
+            url.searchParams.get('u1')
+        ) {
+            return this._getPageList_v016452(chapter.id, data.dataset.ptbinb);
+        }
+        if (
+            data.dataset['ptbinb'] &&
+            data.dataset.ptbinb.includes('bibGetCntntInfo') &&
+            url.searchParams.get('u1')
+        ) {
+            return this._getPageList_v016201(chapter.id, data.dataset.ptbinb);
+        }
+        if (data.dataset['ptbinb'] && data.dataset.ptbinb.includes('bibGetCntntInfo')) {
+            return this._getPageList_v016130(chapter.id, data.dataset.ptbinb);
+        }
+        const imageConfigurtions = data.querySelectorAll('div[data-ptimg$="ptimg.json"]');
+        if (imageConfigurtions.length > 0) {
+            // TODO: Use the response URL instead of the request URL (in case of redirection ...)
+            return this._getPageList_v016061([...imageConfigurtions], request.url);
+        }
+        throw new Error('Unsupported version of SpeedBinb reader!');
     }
 
     /**
-     *
+     * Loads a reader page, with the address it ended at: a store sends the reader on to an address with the parameters
+     * (u0, u1, ...) that its API needs.
+     * @param {string|URL} url
+     * @returns {Promise<{dom: HTMLElement, location: URL}>}
      */
-    _handleConnectorURI(payload) {
-        /*
-         * TODO: only perform requests when from download manager
-         * or when from browser for preview and selected chapter matches
-         */
-        let promise;
-        switch (true) {
-            case payload.endsWith('ptimg.json'):
-                promise = this._process_v016061(payload);
+    async _fetchReader(url) {
+        const response = await fetch(new Request(url, this.requestOptions));
+        if (!response.ok) {
+            throw new Error(
+                `Failed to receive content from "${url}" (status: ${response.status}) - ${response.statusText}`,
+            );
+        }
+        return {
+            dom: this.createDOM(await response.text()),
+            location: new URL(response.url || url),
+        };
+    }
+
+    /**
+     * The pages of a reader page.
+     * @param {string|URL} readerUrl
+     * @returns {Promise<string[]>} an empty list when the reader does not give the content (not bought, ...)
+     */
+    async _getPagesFromReader(readerUrl) {
+        const { dom, location } = await this._fetchReader(readerUrl);
+        return this._getPagesFromReaderDocument(dom, location);
+    }
+
+    /**
+     * The pages of a loaded reader page.
+     * @param {HTMLElement} dom
+     * @param {URL} location the address of the reader page, after its redirections
+     * @returns {Promise<string[]>}
+     */
+    async _getPagesFromReaderDocument(dom, location) {
+        const content = dom.querySelector('#content');
+        if (!content) {
+            throw new Error('Unsupported version of SpeedBinb reader!');
+        }
+        if (!content.hasAttribute('data-ptbinb')) {
+            // v01.6061: each page names a ptimg.json with its image and the places of its tiles
+            return [...content.querySelectorAll('[data-ptimg]')].map((element) =>
+                this.createConnectorURI(new URL(element.getAttribute('data-ptimg'), location).href),
+            );
+        }
+        const cid = content.getAttribute('data-ptbinb-cid') || location.searchParams.get('cid');
+        if (!cid) {
+            throw new Error('Could not find the content id of the SpeedBinb reader!');
+        }
+        const contentInfoUrl = copyKeyParameters(
+            location,
+            new URL(content.getAttribute('data-ptbinb'), location),
+        );
+        return this._getPagesFromContentInfo(contentInfoUrl, cid);
+    }
+
+    /**
+     * The pages of a content of the API bibGetCntntInfo, for readers whose API and content id are known without the reader
+     * page.
+     * @param {string|URL} contentInfoUrl the address of bibGetCntntInfo, with the parameters u0 to u9 of the reader
+     * @param {string} cid the id of the content
+     * @returns {Promise<string[]>} an empty list when the API refuses the content (not bought, ...)
+     */
+    async _getPagesFromContentInfo(contentInfoUrl, cid) {
+        contentInfoUrl = new URL(contentInfoUrl);
+        const sharedKey = this._tt(cid);
+        const uri = new URL(contentInfoUrl);
+        uri.searchParams.set('cid', cid);
+        uri.searchParams.set('k', sharedKey);
+        uri.searchParams.set('dmytime', Date.now());
+        const info = await this.fetchJSON(new Request(uri, this.requestOptions));
+        // a refused content still has an item, with empty values
+        if (Number(info.result) !== 1 || !info.items || info.items.length === 0) {
+            return [];
+        }
+        const item = info.items[0];
+        const ctbl = this._pt(cid, sharedKey, item.ctbl);
+        const ptbl = this._pt(cid, sharedKey, item.ptbl);
+        if (!Array.isArray(ctbl) || !Array.isArray(ptbl)) {
+            throw new Error('Failed to read the keys of the images of the SpeedBinb reader!');
+        }
+        const serverType = Number(item.ServerType);
+        const contentUrl = this._getContentUrl(item, serverType, contentInfoUrl, cid);
+        const response = await fetch(new Request(contentUrl, this.requestOptions));
+        let text = await response.text();
+        if (serverType === SERVER_DIRECT) {
+            // content.js wraps the JSON in a call: DataGet_Content({...})
+            const start = text.indexOf('DataGet_Content(');
+            if (start >= 0) {
+                text = text.slice(start + 'DataGet_Content('.length, text.lastIndexOf(')'));
+            }
+        }
+        const content = JSON.parse(text);
+        if (Number(content.result) !== 1) {
+            throw new Error('Failed to receive the content of the SpeedBinb reader!');
+        }
+        const singleQuality = content.ImageClass === 'singlequality';
+        const pageBase =
+            serverType === SERVER_SBC
+                ? contentUrl.replace('/sbcGetCntnt.php', '/sbcGetImg.php')
+                : new URL(item.ContentsServer, contentInfoUrl).href;
+        // only the first case of the ttx: it never closes its tags, so the cases that follow would hold every page again
+        const ttx = content.ttx || '';
+        const caseStart = ttx.indexOf('<t-case');
+        const firstCase =
+            caseStart < 0 ? '' : ttx.slice(ttx.indexOf('>', caseStart) + 1).split('</t-case>')[0];
+        return [...this.createDOM(firstCase).querySelectorAll('t-img')].map((image) => {
+            const src = image.getAttribute('src');
+            const keys = this._lt_001(src, ctbl, ptbl);
+            return this.createConnectorURI({
+                url: this._getImageUrl(
+                    pageBase,
+                    src,
+                    item,
+                    serverType,
+                    singleQuality,
+                    contentInfoUrl,
+                ),
+                s: keys.s,
+                u: keys.u,
+            });
+        });
+    }
+
+    /**
+     * The address of the content (the ttx with the pages) on the server that bibGetCntntInfo names.
+     */
+    _getContentUrl(item, serverType, contentInfoUrl, cid) {
+        const url = new URL(item.ContentsServer, contentInfoUrl);
+        switch (serverType) {
+            case SERVER_DIRECT:
+                appendPath(url, 'content.js');
                 break;
-            case payload.includes('sbcGetImg'):
-                promise = this._process_v016130(payload);
+            case SERVER_REST:
+                appendPath(url, 'content');
                 break;
-            case payload.includes('M_L.jpg'):
-                promise = this._process_v016130(payload);
-                break;
-            case payload.includes('M_H.jpg'):
-                promise = this._process_v016130(payload);
-                break;
-            case payload.includes('/img/'):
-                promise = this._process_v016130(payload);
+            case SERVER_SBC:
+                appendPath(url, 'sbcGetCntnt.php');
+                url.searchParams.set('cid', cid);
+                if (item.p !== undefined && item.p !== null) {
+                    url.searchParams.set('p', item.p);
+                }
+                url.searchParams.set('q', '1');
+                url.searchParams.set('vm', String(Number(item.ViewMode)));
+                url.searchParams.set('dmytime', item.ContentDate ?? Date.now());
+                copyKeyParameters(contentInfoUrl, url);
                 break;
             default:
-                promise = Promise.reject('Unsupported version of SpeedBinb reader!');
-                break;
+                throw new Error(`Unsupported ServerType value ${item.ServerType}`);
         }
-        return promise
-            .then((data) => this._blobToBuffer(data))
-            .then((data) => {
-                this._applyRealMime(data);
-                return Promise.resolve(data);
-            });
+        return url.href;
+    }
+
+    /**
+     * The address of an image of the content, in its high quality when the reader offers two.
+     */
+    _getImageUrl(pageBase, src, item, serverType, singleQuality, contentInfoUrl) {
+        const url = new URL(pageBase);
+        const hasDate = item.ContentDate !== undefined && item.ContentDate !== null;
+        switch (serverType) {
+            case SERVER_DIRECT:
+                appendPath(url, src);
+                appendPath(url, singleQuality ? 'M.jpg' : 'M_H.jpg');
+                if (hasDate) {
+                    url.searchParams.set('dmytime', item.ContentDate);
+                }
+                break;
+            case SERVER_REST:
+                appendPath(url, 'img');
+                appendPath(url, src);
+                if (hasDate) {
+                    url.searchParams.set('dmytime', item.ContentDate);
+                }
+                copyKeyParameters(contentInfoUrl, url);
+                break;
+            case SERVER_SBC: {
+                url.searchParams.set('src', src);
+                if (item.p !== undefined && item.p !== null) {
+                    url.searchParams.set('p', item.p);
+                }
+                const viewMode = Number(item.ViewMode);
+                if (!singleQuality) {
+                    // a trial only gives the low quality
+                    url.searchParams.set('q', VIEW_MODE_TRIALS.includes(viewMode) ? '1' : '0');
+                }
+                url.searchParams.set('vm', String(viewMode));
+                if (hasDate) {
+                    url.searchParams.set('dmytime', item.ContentDate);
+                }
+                copyKeyParameters(contentInfoUrl, url);
+                break;
+            }
+            default:
+                throw new Error(`Unsupported ServerType value ${item.ServerType}`);
+        }
+        return url.href;
+    }
+
+    /**
+     * An image of `_getPagesFromContentInfo` ({ url, s, u }: its address and the keys of its tiles), or an address of the
+     * older readers.
+     */
+    async _handleConnectorURI(payload) {
+        const blob =
+            typeof payload === 'string'
+                ? await this._processLegacyImage(payload)
+                : await this._processBinbImage(payload);
+        const data = await this._blobToBuffer(blob);
+        this._applyRealMime(data);
+        return data;
+    }
+
+    /**
+     * Puts the tiles of an image back in their places, with the descrambler that its key pair names.
+     * @param {{url: string, s: string, u: string}} payload
+     * @returns {Promise<Blob>}
+     */
+    async _processBinbImage(payload) {
+        const response = await fetch(new Request(payload.url, this.requestOptions));
+        if (!response.ok) {
+            throw new Error(
+                `Failed to receive content from "${payload.url}" (status: ${response.status}) - ${response.statusText}`,
+            );
+        }
+        const image = await response.blob();
+        const s = payload.s || '';
+        const u = payload.u || '';
+        // no keys: the image is not scrambled
+        if (!s && !u) {
+            return image;
+        }
+        const descrambler = this._lt_002(s, u);
+        if (!descrambler) {
+            throw new Error(`Cannot select a descrambler for the key pair s=${s}, u=${u}`);
+        }
+        // keys that the descrambler does not accept leave the image as it is (as the reader does)
+        if (!descrambler.vt()) {
+            return image;
+        }
+        const bitmap = await createImageBitmap(image);
+        const size = { width: bitmap.width, height: bitmap.height };
+        const target = descrambler.dt(size);
+        const canvas = new OffscreenCanvas(target.width, target.height);
+        const context = canvas.getContext('2d');
+        for (const part of descrambler.gt(size)) {
+            context.drawImage(
+                bitmap,
+                part.xsrc,
+                part.ysrc,
+                part.width,
+                part.height,
+                part.xdest,
+                part.ydest,
+                part.width,
+                part.height,
+            );
+        }
+        return canvas.convertToBlob({
+            type: Engine.Settings.recompressionFormat.value,
+            quality: parseFloat(Engine.Settings.recompressionQuality.value) / 100,
+        });
+    }
+
+    /**
+     * An image of the older readers, whose address says how it is put together.
+     * @param {string} payload
+     * @returns {Promise<Blob>}
+     */
+    _processLegacyImage(payload) {
+        switch (true) {
+            case payload.endsWith('ptimg.json'):
+                return this._process_v016061(payload);
+            case payload.includes('sbcGetImg'):
+            case payload.includes('M_L.jpg'):
+            case payload.includes('M_H.jpg'):
+            case payload.includes('/img/'):
+                return this._process_v016130(payload);
+            default:
+                return Promise.reject(new Error('Unsupported version of SpeedBinb reader!'));
+        }
     }
 
     /**

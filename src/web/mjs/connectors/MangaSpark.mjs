@@ -6,6 +6,8 @@ export default class MangaSpark extends WordPressMadara {
         super.id = 'mangaspark';
         super.label = 'مانجا سبارك (MangaSpark)';
         this.tags = ['manga', 'webtoon', 'arabic'];
-        this.url = 'https://mangaspark.org';
+        this.url = 'https://sparkmanga.net';
+        this.chapterMode = 'ajax';
+        this.queryPages = 'div.wp-manga-chapter-img source, div.reading-content source';
     }
 }

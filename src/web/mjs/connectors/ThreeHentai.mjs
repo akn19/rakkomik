@@ -31,12 +31,13 @@ export default class ThreeHentai extends Connector {
         return [{ ...manga, language: '' }];
     }
 
+    // the thumbnails of the gallery (Keiyoushi: #thumbnail-gallery .single-thumb a > img), without the "t" of a thumbnail
     async _getPages(chapter) {
         let request = new Request(this.url + chapter.id, this.requestOptions);
-        const data = await this.fetchDOM(
-            request,
-            'div#thumbnail-gallery div.single-thumb-col div.single-thumb a source.lazy',
-        );
-        return data.map((element) => element.dataset.src.replace('t.', '.'));
+        const data = await this.fetchDOM(request, '#thumbnail-gallery .single-thumb a > source');
+        return data
+            .map((element) => element.dataset.src || element.getAttribute('src'))
+            .filter(Boolean)
+            .map((link) => new URL(link, request.url).href.replace(/\/(\d+)t\./, '/$1.'));
     }
 }

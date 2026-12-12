@@ -7,5 +7,6 @@ export default class Manhwa68 extends WordPressMadara {
         super.label = 'Manhwa68';
         this.tags = ['manga', 'webtoon', 'english', 'hentai'];
         this.url = 'https://manhwa68.com';
+        this.chapterMode = 'ajax';
     }
 }

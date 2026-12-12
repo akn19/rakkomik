@@ -1,6 +1,56 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { base64ToBytes, bytesToBase64, utf8ToBytes } from '../engine/Crypto.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
+// the stages of the signature (`vrf`) that the website asks for on every request of its API: a substitution table, a key
+// and a start value, applied one after the other (Keiyoushi: VrfSigner, HaruNeko: MangaFire)
+const STAGES = [
+    {
+        table: 'yINlmUNho8VYJT+ibTIP+9ESiULpVEtMOoD6U6lRE0R/xwXo/Xp9NrUgC4cw/Lmo33vUyjUE40kUoEWIr/fxfNNcq2s79ShQ5NhNrFnJ4hXPwOu/SuXzIbuTQKGFvfm08E9jvCfqAtoDqvQq3dVWPQFmJjgvkISBeXY3BgANR+yVnjGbcxZ47d6kLNfZPIayTq3/YGySb1KuVZodWp/WGNAO5pfMcpaK53Hhs0allBszaMaxuouOwdxbwgxIw6YunSsXjI05Yi0j9j4eHKfSXR8Ifo/Od+8iamRfCXTyvm7NGRGYdcQ0ywcK/u6RXhrbcCm4t2eCtrDgQVecJGkQ+A==',
+        key: '0Ec58JOY3uBzJK9m3zqIOpdlF7UFiax9DmA=',
+        iv: 0x5a,
+    },
+    {
+        table: 'IUFltCxD3Oc2cwCgkJffthaOg9cgPUb0LgW6H/VtfcF0kc5F25t+aWj6JH9VOhOaY0rAFdUxlDnl5BLNvwEJvQtP5qcw7vdb/K+chnbwnspSHT8mz5lqwz41TezG0hkO06FTjJZhsyNuFLDpD2ZZxQj/QIRcF90zpmQ7Byu483WsQqUE0C342HL+JXngRB6fRzxRyVTaKu83h7UYTJ0QMt6ixFh6S3F8gqkKwrGTL3jHNBsD45UnifK8+RGtishQV2K3rujLKEkiZxpr2dYcudFW4oFsDKhad3CLBvuyTqsCo4B7mL5IKQ1vXo/MOOvq1I1d8ar9X6Ttu5KF4fZgiA==',
+        key: 'AAdjb1iPY8CiDmq9H34tKTBF8a3oDQ==',
+        iv: 0x35,
+    },
+    {
+        table: 'NQHlu1/wVO5EmkwQymF810qqY2xG1k2obcas4Z9mCsPEIFl9pRIjFxbJ7ybMHbBckT5Ton85E0FOeHezbh/mjlEYpmpnlXOS8dgrqeq2KfxImTh1YK9y0PeMNhzA1OQzSY9brYOJq/l2QnE/hwOeZIhPixVSKIUlDb5vLcH6RWKxkIEMuP0bDwIqQ71AJJaEaMJL7A6YtyIwoRT+L5v4aZzodN/0+3nOGsfblFjgxSfPzVDjNFeNl5P26+kEC/8AHgdrpAbt3hHz3HrRN1Y6e+JHgF7ncFWnoF0y3THL1S71WgWGCa6KtSzTCCG58n68nTyj2T3Sshk7utqCtMi/ZQ==',
+        key: 'DELOJgPsVaCcblDtTGMdHzM=',
+        iv: 0xba,
+    },
+].map(({ table, key, iv }) => ({ table: base64ToBytes(table), key: base64ToBytes(key), iv }));
+
+/**
+ * The signature of a request of the API: the path without `/api` and the parameters sorted by name, put through the
+ * stages, in URL-safe Base64 without padding.
+ * @param {URL} uri
+ * @returns {string}
+ */
+function signature(uri) {
+    const sorted = new URLSearchParams(uri.searchParams);
+    sorted.sort();
+    const query = sorted.toString();
+    let data = utf8ToBytes(uri.pathname.replace(/^\/api\//, '/') + (query ? '?' + query : ''));
+    for (const { table, key, iv } of STAGES) {
+        const output = new Uint8Array(data.length);
+        let previous = iv;
+        for (let index = 0; index < data.length; index++) {
+            previous = table[data[index] ^ key[index % key.length] ^ previous];
+            output[index] = previous;
+        }
+        data = output;
+    }
+    return bytesToBase64(data).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * The website reads everything from its JSON API (/api/titles, /api/titles/<hid>/chapters, /api/chapters/<id>), each
+ * request signed with `vrf`, as the extension of Keiyoushi and HaruNeko do. A series is /title/<hid>-<slug>; the earlier
+ * links (/manga/<slug>.<hid>) end with the same hid.
+ */
 export default class MangaFire extends Connector {
     constructor() {
         super();
@@ -8,201 +58,112 @@ export default class MangaFire extends Connector {
         super.label = 'MangaFire';
         this.tags = ['manga', 'english', 'french', 'japanese', 'portuguese', 'spanish'];
         this.url = 'https://mangafire.to';
-        this.path = '/az-list?page=';
+        this.requestOptions.headers.set('x-referer', this.url + '/');
+    }
 
-        this.queryMangaTitleFromURI = 'div.info h1[itemprop="name"]';
-        this.queryMangas = 'div.info > a';
-        this.idRegex = /manga\/[^.]+\.(\w+)/;
+    // nothing to prepare: an anti-bot check is completed by the requests themselves
+    async _initializeConnector() {}
+
+    // the hid of a series from its id or link (/title/<hid>-<slug>, earlier /manga/<slug>.<hid>)
+    _hid(path) {
+        const last = path.replace(/\/+$/, '').split('/').pop();
+        return last.includes('.') ? last.split('.').pop() : last.split('-')[0];
+    }
+
+    async _fetchAPI(path, parameters = {}) {
+        const uri = new URL('/api/' + path, this.url);
+        Object.entries(parameters).forEach(([name, value]) => uri.searchParams.set(name, value));
+        uri.searchParams.set('vrf', signature(uri));
+        const request = new Request(uri, this.requestOptions);
+        request.headers.set('accept', 'application/json');
+        request.headers.set('x-requested-with', 'XMLHttpRequest');
+        return this.fetchJSON(request, 2);
+    }
+
+    // the id of a series: its link on the website
+    _mangaId({ hid, slug }) {
+        return `/title/${hid}${slug ? '-' + slug : ''}`;
     }
 
     async _getMangaFromURI(uri) {
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, this.queryMangaTitleFromURI);
-        const title = data[0].textContent.trim();
-        return new Manga(this, uri.pathname, title);
+        const { data } = await this._fetchAPI(
+            `titles/${this._hid(uri.pathname.split('/')[2] || '')}`,
+        );
+        return new Manga(this, this._mangaId(data), data.title.trim());
     }
 
     async _getMangas() {
-        const mangaList = [];
-        for (let page = 1, run = true; run; page++) {
-            const mangas = await this._getMangasFromPage(page);
-            mangas.length ? mangaList.push(...mangas) : (run = false);
-            await this.wait(250);
-        }
-        return mangaList;
-    }
-
-    async _getMangasFromPage(page) {
-        const mangas = [];
-        const script = `
-        new Promise((resolve, reject) => {
-                 setTimeout(() => {
-                    try {
-                        const nodes = [...document.querySelectorAll('${this.queryMangas}')];
-                        const mangas = [];
-                        nodes.map(element => {
-                            mangas.push({
-                                id: element.pathname,
-                                title : element.text.trim()
-                            });   
-                        });
-
-                        resolve(mangas);
-                    }
-                    catch(error) {
-                        reject(error);
-                    }
-                },
-                2500);
- 
-        });
-        `;
-
-        //first try getting mangas normally.
-        const uri = new URL(this.path + page, this.url);
-        let request = new Request(uri, this.requestOptions);
-        let response = await fetch(request);
-        let data = await response.text();
-        if (/waf-js-run/i.test(data)) {
-            request = new Request(uri, this.requestOptions);
-            return await Engine.Request.fetchUI(request, script);
+        const limit = 100;
+        const first = await this._fetchAPI('titles', { page: 1, limit });
+        const pages = [first];
+        if (first.meta && first.meta.lastPage) {
+            // the website allows two requests in a second
+            pages.push(
+                ...(await inParallel(
+                    pagesFrom(2, first.meta.lastPage),
+                    (page) => this._fetchAPI('titles', { page, limit }),
+                    { concurrency: 2, perSecond: 2, wait: (ms) => this.wait(ms) },
+                )),
+            );
         } else {
-            const dom = this.createDOM(data);
-            const nodes = [...dom.querySelectorAll(this.queryMangas)];
-            nodes.map((element) => {
-                mangas.push({
-                    id: element.pathname,
-                    title: element.text.trim(),
-                });
-            });
-
-            return mangas;
+            // without the number of pages: up to the first empty one
+            for (let page = 2; pages[pages.length - 1].items.length > 0; page++) {
+                pages.push(await this._fetchAPI('titles', { page, limit }));
+            }
         }
+        const mangas = new Map();
+        pages
+            .flatMap(({ items }) => items)
+            .forEach((item) => {
+                const id = this._mangaId(item);
+                mangas.set(id, { id, title: item.title.trim() });
+            });
+        return [...mangas.values()];
     }
 
     async _getChapters(manga) {
-        //fetch page to get languages available
-        const id = manga.id.match(this.idRegex)[1];
-        const mangauri = new URL(manga.id, this.url);
-        const request = new Request(mangauri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'section.m-list div.dropdown-menu a');
-        let listsByLanguage = data.map((element) => element.dataset.code.toLowerCase());
-        listsByLanguage = [...new Set(listsByLanguage)];
-
-        let chapterList = [];
-        const types = ['chapter', 'volume'];
-        for (const language of listsByLanguage) {
-            //For each language
-            for (const type of types) {
-                //for chapters / volumes
-                //https://mangafire.to/ajax/read/XXXXX/volume/en
-                const uri = new URL(`ajax/read/${id}/${type}/${language}`, this.url);
-                const request = new Request(uri, this.requestOptions);
-                const data = await this.fetchJSON(request);
-                const dom = this.createDOM(data.result.html);
-                const chaptersNodes = [...dom.querySelectorAll('a')];
-                chaptersNodes
-                    .filter((anchor) => anchor.pathname.includes(`/${type}-`))
-                    .forEach((chapter) => {
-                        const id = { itemid: chapter.dataset.id, itemtype: type };
-                        const title = chapter.text.trim();
-                        chapterList.push({
-                            id: JSON.stringify(id),
-                            title: title,
-                            language: language,
-                        });
-                    });
-            }
+        const hid = this._hid(manga.id);
+        const chapters = [];
+        for (let page = 1, last = 1; page <= last; page++) {
+            const { items, meta } = await this._fetchAPI(`titles/${hid}/chapters`, {
+                sort: 'number',
+                order: 'desc',
+                page,
+                limit: 200,
+            });
+            last = (meta && meta.lastPage) || 1;
+            chapters.push(
+                ...items.map(({ id, number, name, type, language }) => ({
+                    id: `chapters/${id}`,
+                    title: [
+                        `Ch. ${number}`,
+                        name && `- ${name}`,
+                        type && `(${type})`,
+                        language && `(${language})`,
+                    ]
+                        .filter(Boolean)
+                        .join(' '),
+                    language: language || '',
+                })),
+            );
         }
-        return chapterList;
+        // the volumes are listed apart from the chapters
+        const { items: volumes } = await this._fetchAPI(`titles/${hid}/volumes`);
+        chapters.push(
+            ...volumes.map(({ id, number, name, language }) => ({
+                id: `volumes/${id}`,
+                title: [`Vol. ${number}`, name && `- ${name}`, language && `(${language})`]
+                    .filter(Boolean)
+                    .join(' '),
+                language: language || '',
+            })),
+        );
+        return chapters;
     }
 
     async _getPages(chapter) {
-        //https://mangafire.to/ajax/read/volume/11111
-        //https://mangafire.to/ajax/read/chapter/123456
-        const chapterid = JSON.parse(chapter.id);
-        const uri = new URL(`ajax/read/${chapterid.itemtype}/${chapterid.itemid}`, this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchJSON(request);
-        return data.result.images.map((imageArray) => {
-            if (imageArray[2] < 1) {
-                return imageArray[0];
-            }
-            return this.createConnectorURI(imageArray);
-        });
+        // chapters/<id> or volumes/<id>
+        const { data } = await this._fetchAPI(chapter.id);
+        return data.pages.map(({ url }) => new URL(url, this.url).href);
     }
-
-    async _handleConnectorURI(payload) {
-        const type = Engine.Settings.recompressionFormat.value;
-        const quality = parseFloat(Engine.Settings.recompressionQuality.value) / 100;
-        let canvas = await this.reverseImage(payload);
-        const blob = await new Promise((resolve) => {
-            canvas.toBlob(resolve, type, quality);
-        });
-        let data = await this._blobToBuffer(blob);
-        this._applyRealMime(data);
-        return data;
-    }
-
-    /******************/
-    /* Begin MangaFire*/
-    /******************/
-
-    async _loadImage(url) {
-        return new Promise((resolve, reject) => {
-            const uri = new URL(url);
-            let image = new Image();
-            image.onload = () => resolve(image);
-            image.onerror = (error) => reject(error);
-            image.src = uri.href;
-        });
-    }
-
-    async reverseImage(imageArray) {
-        const e = imageArray[2];
-        const canvas = document.createElement('CANVAS');
-        const ctx = canvas.getContext('2d');
-        const image = await this._loadImage(imageArray[0]);
-        image.crossOrigin = 'Anonymous';
-
-        canvas.width = image.width;
-        canvas.height = image.height;
-        ctx.clearRect(0, 0, image.width, image.height);
-
-        const f = 5,
-            s = Math.min(200, Math.ceil(image.width / f)),
-            h = Math.min(200, Math.ceil(image.height / f)),
-            W = Math.ceil(image.width / s) - 1,
-            d = Math.ceil(image.height / h) - 1;
-        let x, l;
-        for (let y = 0; y <= d; y++) {
-            for (let m = 0; m <= W; m++) {
-                x = m;
-                l = y;
-                if (m < W) {
-                    x = (W - m + e) % W;
-                }
-                if (y < d) {
-                    l = (d - y + e) % d;
-                }
-
-                ctx.drawImage(
-                    image,
-                    x * s,
-                    l * h,
-                    Math.min(s, image.width - m * s),
-                    Math.min(h, image.height - y * h),
-                    m * s,
-                    y * h,
-                    Math.min(s, image.width - m * s),
-                    Math.min(h, image.height - y * h),
-                );
-            }
-        }
-        return canvas;
-    }
-
-    /*****************/
-    /* END  MangaFire*/
-    /*****************/
 }

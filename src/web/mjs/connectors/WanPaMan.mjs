@@ -19,19 +19,26 @@ export default class WanPaMan extends Connector {
         ];
     }
 
+    // the links to the image viewer of FC2 on the page (HaruNeko reads them without a browser window too)
     async _getChapters(manga) {
-        let request = new Request(new URL(manga.id), this.requestOptions);
-        let script = `new Promise(resolve => {
-            let chapters = [...document.querySelectorAll('body a[href*="imageviewer"]')].map(link => {
-                return {
-                    id: link.href,
-                    title: link.text.trim()
-                };
-            });
-            resolve(chapters.reverse());
-        });`;
-
-        return Engine.Request.fetchUI(request, script);
+        const request = new Request(new URL(manga.id), this.requestOptions);
+        const response = await fetch(request);
+        const bytes = await response.arrayBuffer();
+        // the page may not be UTF-8: decode it with the charset it names
+        const head = new TextDecoder('latin1').decode(bytes.slice(0, 4096));
+        const charset = (head.match(/charset=["']?([\w-]+)/i) || [])[1] || 'utf-8';
+        let html;
+        try {
+            html = new TextDecoder(charset).decode(bytes);
+        } catch {
+            html = new TextDecoder('utf-8').decode(bytes);
+        }
+        return [...this.createDOM(html).querySelectorAll('a[href*="imageviewer"]')]
+            .map((link) => ({
+                id: this.getAbsolutePath(link, request.url),
+                title: link.textContent.trim(),
+            }))
+            .reverse();
     }
 
     async _getPages(chapter) {

@@ -7,5 +7,6 @@ export default class TopComicPorno extends WordPressMadara {
         super.label = 'Top Comic Porno';
         this.tags = ['webtoon', 'hentai', 'spanish'];
         this.url = 'https://topcomicporno.com';
+        this.chapterMode = 'ajax';
     }
 }

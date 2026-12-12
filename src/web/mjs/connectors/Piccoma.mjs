@@ -1,5 +1,25 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
+
+/*
+ * Piccoma (piccoma.com), as the Piccoma extension of Keiyoushi (src/ja/piccoma of keiyoushi/extensions-source, 2026-12)
+ * and HaruNeko read it: the list comes from the genre pages of /web/next_page/list (HaruNeko, a few at a time), the
+ * chapters from the episode and volume lists of a product, and the pages from the `_pdata_` object in the script of the
+ * viewer (no window is needed). Scrambled images are cut into 50 px tiles, shuffled per tile size with a seed from the
+ * address of the image: its checksum, rotated by the digit sum of `expires`, with the bits of a mask flipped (the WASM
+ * of the viewer).
+ */
+
+// the bits of the seed that the viewer flips (Keiyoushi: BITMASK, 0x3162C7)
+const SEED_MASK = 3236551;
+const TILE_SIZE = 50;
+
+// turn the object literal of `_pdata_` into JSON (Keiyoushi: getPageList); the title, which may hold any character, is
+// dropped up to its own closing quote
+const TITLE_REGEX = /['"]?title['"]?\s*:\s*(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"),?/g;
+const UNQUOTED_KEY_REGEX = /([{,]\s*)([a-zA-Z0-9_]+)\s*:/g;
+const TRAILING_COMMA_REGEX = /,\s*([}\]])/g;
 
 export default class Piccoma extends Connector {
     constructor() {
@@ -16,33 +36,30 @@ export default class Piccoma extends Connector {
     }
 
     async _getMangaFromURI(uri) {
-        const id = uri.pathname.split('/')[3];
-        uri.pathname = uri.pathname.split('/').slice(0, 4).join('/');
+        const id = uri.pathname.match(/\/web\/product\/(\d+)/)[1];
         const [element] = await this.fetchDOM(
-            new Request(uri, this.requestOptions),
-            'h1.PCM-productTitle',
+            new Request(new URL('/web/product/' + id, this.url), this.requestOptions),
+            '.PCM-productTitle, .PCM-headTitle_name',
         );
         return new Manga(this, id, element.textContent.trim());
     }
 
     async _getMangas() {
         const genres = [1, 2, 3, 4, 5, 6, 7, 9, 10];
-        const mangaList = [];
-        try {
-            for (const genre of genres) {
-                const result = await this.getMangasFromPage(genre, 1);
-                mangaList.push(...result.mangas);
-                for (let page = 2; page <= result.pages; page++) {
-                    const { mangas } = await this.getMangasFromPage(genre, page);
-                    mangaList.push(...mangas);
-                }
-            }
-        } catch (error) {
-            //
+        const mangas = new Map();
+        for (const genre of genres) {
+            const first = await this.getMangasFromPage(genre, 1);
+            const rest = await inParallel(
+                pagesFrom(2, first.pages),
+                (page) => this.getMangasFromPage(genre, page),
+                { concurrency: 4, perSecond: 8, wait: (ms) => this.wait(ms) },
+            );
+            [first, ...rest]
+                .flatMap((result) => result.mangas)
+                .filter((manga) => !mangas.has(manga.id))
+                .forEach((manga) => mangas.set(manga.id, manga));
         }
-        return [...new Set(mangaList.map((manga) => manga.id))].map((id) =>
-            mangaList.find((manga) => manga.id === id),
-        );
+        return [...mangas.values()];
     }
 
     async getMangasFromPage(genre, page) {
@@ -52,115 +69,158 @@ export default class Piccoma extends Connector {
         uri.searchParams.set('page_id', `${page}`);
         const { data } = await this.fetchJSON(new Request(uri, this.requestOptions));
         return {
-            pages: data.total_page,
-            mangas: data.products.map((entry) => {
-                return {
-                    id: entry.id,
-                    title: entry.title,
-                };
-            }),
+            pages: data.total_page || 1,
+            mangas: (data.products || []).map((entry) => ({
+                id: `${entry.id}`,
+                title: entry.title.trim(),
+            })),
         };
     }
 
     async _getChapters(manga) {
-        return [...(await this.fetchEpisodes(manga)), ...(await this.fetchVolumes(manga))].sort(
-            (self, other) => self.title.localeCompare(other.title),
+        const episodes = await this.fetchEpisodes(manga);
+        const volumes = await this.fetchVolumes(manga);
+        // both lists come oldest first
+        return [...volumes, ...episodes].reverse();
+    }
+
+    async _fetchProductPage(manga, type) {
+        const request = new Request(
+            `${this.url}/web/product/${manga.id}/episodes?etype=${type}`,
+            this.requestOptions,
         );
+        const [page] = await this.fetchDOM(request, 'body');
+        const name = page.querySelector('.PCM-headTitle_name');
+        const strip = (title) =>
+            (name ? title.replace(name.textContent.trim(), '').trim() : '') || title;
+        return { page, strip };
     }
 
     async fetchEpisodes(manga) {
-        const request = new Request(
-            `${this.url}/web/product/${manga.id}/episodes?etype=E`,
-            this.requestOptions,
-        );
-        const data = await this.fetchDOM(request, 'ul.PCM-epList li a[data-episode_id]');
-        return data.map((element) => {
-            return {
-                id: element.dataset.episode_id,
-                title: element.querySelector('div.PCM-epList_title h2').textContent.trim(),
-            };
-        });
+        const { page, strip } = await this._fetchProductPage(manga, 'E');
+        return [
+            ...page.querySelectorAll(
+                'ul#js_episodeList li a[data-episode_id], ul.PCM-epList li a[data-episode_id]',
+            ),
+        ].map((element) => ({
+            id: element.dataset.episode_id,
+            title: strip(element.querySelector('div.PCM-epList_title h2').textContent.trim()),
+        }));
     }
 
     async fetchVolumes(manga) {
-        const request = new Request(`${this.url}/web/product/${manga.id}/episodes?etype=V`);
-        const data = await this.fetchDOM(request, 'ul.PCM-volList li');
-        return data.map((element) => {
-            const volume = [
-                ...element.querySelectorAll('div.PCM-prdVol_btns > a:not([class*="buyBtn"])'),
-            ].pop();
-            const title = [
-                element.querySelector('div.PCM-prdVol_title h2').innerText.trim(),
-                volume.classList.contains('PCM-prdVol_freeBtn')
-                    ? ` (${volume.innerText.trim()})`
-                    : '',
-                volume.classList.contains('PCM-prdVol_trialBtn')
-                    ? ` (${volume.innerText.trim()})`
-                    : '',
-            ].join('');
-            return {
-                id: volume.dataset.episode_id,
-                title: title,
-            };
-        });
+        const { page, strip } = await this._fetchProductPage(manga, 'V');
+        // the button that opens the volume: read, free, trial, buy (Keiyoushi and HaruNeko)
+        const buttons = [
+            'PCM-prdVol_readBtn',
+            'PCM-prdVol_freeBtn',
+            'PCM-prdVol_trialBtn',
+            'PCM-prdVol_buyBtn',
+        ];
+        return [...page.querySelectorAll('ul#js_volumeList li, ul.PCM-volList li')]
+            .map((element) => {
+                const button =
+                    buttons
+                        .map((name) => element.querySelector(`.${name}[data-episode_id]`))
+                        .find(Boolean) || element.querySelector('[data-episode_id]');
+                const title = element.querySelector('div.PCM-prdVol_title h2');
+                return button && title
+                    ? { id: button.dataset.episode_id, title: strip(title.textContent.trim()) }
+                    : undefined;
+            })
+            .filter(Boolean);
     }
 
     async _getPages(chapter) {
-        const script = `
-   	        new Promise((resolve, reject) => {
-
-    	          function _getSeed(url) {
-                    const uri = new URL(url.startsWith('http') ? url : 'https:'+url);
-                    let checksum = uri.searchParams.get('q') || url.split('/').slice(-2)[0]; //PiccomaFR use q=, JP is the other
-                    const expires = uri.searchParams.get('expires');
-                    const total = expires.split('').reduce((total, num2) => total + parseInt(num2), 0);
-                    const ch = total % checksum.length;
-                    checksum = checksum.slice(ch * -1) + checksum.slice(0, ch * -1);
-                    return globalThis.dd(checksum);
-                }
-                
-                try {
-                    const pdata = window.__NEXT_DATA__ ?  __NEXT_DATA__.props.pageProps.initialState.viewer.pData : window._pdata_; //PiccomaFR VS JP
-                    const images = (pdata.img ?? pdata.contents)
-                        .filter(img => !!img.path)
-                        .map(img => {
-                            	return {
-                            	    url : img.path.startsWith('http') ? img.path : 'https:' + img.path,
-                            	    key : pdata.isScrambled ? _getSeed(img.path) : null,
-                            	}
-                        });
-                     resolve(images);
-                }
-                catch (error) {
-                }
-                reject();
-      	    });
-      	`;
-
         const request = new Request(
             `${this.url}${this.viewer}${chapter.manga.id}/${chapter.id}`,
             this.requestOptions,
         );
-        const images = await Engine.Request.fetchUI(request, script, 10000);
-        if (!images) {
-            throw new Error(`The chapter '${chapter.title}' is neither public, nor purchased!`);
+        const response = await fetch(request);
+        const pdata = response.ok ? this._pdataOf(await response.text()) : undefined;
+        const images = pdata
+            ? (pdata.img || pdata.contents || pdata.content || []).filter((img) => img.path)
+            : [];
+        if (!images.length) {
+            throw new Error(
+                `The chapter '${chapter.title}' is neither public, nor purchased: log in on the website and buy it to read it!`,
+            );
         }
-        return images.map((image) => this.createConnectorURI({ ...image }));
+        return images.map((img) => {
+            const url = img.path.startsWith('http') ? img.path : 'https:' + img.path;
+            return this.createConnectorURI({
+                url,
+                key: pdata.isScrambled ? this._seedOf(url) : null,
+            });
+        });
+    }
+
+    /**
+     * The page data of the viewer: `__NEXT_DATA__` of a Next.js viewer (PiccomaFR), else the `_pdata_` object literal.
+     */
+    _pdataOf(html) {
+        const next = html.match(/<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+        if (next) {
+            const viewer = JSON.parse(next[1]).props.pageProps.initialState.viewer;
+            return viewer && viewer.pData;
+        }
+        const start = html.indexOf('var _pdata_ =');
+        if (start < 0) {
+            return undefined;
+        }
+        let literal = html.slice(start + 'var _pdata_ ='.length);
+        const ends = [literal.indexOf('var _rcm_'), literal.indexOf('</script>')].filter(
+            (index) => index >= 0,
+        );
+        if (ends.length) {
+            literal = literal.slice(0, Math.min(...ends));
+        }
+        return JSON.parse(
+            literal
+                .trim()
+                .replace(/;$/, '')
+                .replace(TITLE_REGEX, '')
+                .replace(UNQUOTED_KEY_REGEX, '$1"$2":')
+                .replace(/'/g, '"')
+                .replace(TRAILING_COMMA_REGEX, '$1'),
+        );
+    }
+
+    /**
+     * The seed of a scrambled image (Keiyoushi: extractSeed, dd): the checksum (`q` of PiccomaFR, else the folder of
+     * the image) rotated by the digit sum of `expires`, with the bits of SEED_MASK flipped.
+     */
+    _seedOf(url) {
+        const uri = new URL(url);
+        const checksum = uri.searchParams.get('q') || uri.pathname.split('/').slice(-2)[0];
+        const sum = (uri.searchParams.get('expires') || '')
+            .split('')
+            .reduce((total, digit) => total + parseInt(digit), 0);
+        const residual = sum % checksum.length;
+        const rotated =
+            checksum.slice(checksum.length - residual) +
+            checksum.slice(0, checksum.length - residual);
+        return rotated
+            .split('')
+            .map((character, index) =>
+                (SEED_MASK >> index) & 1
+                    ? String.fromCharCode(character.charCodeAt(0) ^ 1)
+                    : character,
+            )
+            .join('');
     }
 
     async _handleConnectorURI(payload) {
-        if (payload.key) {
-            const image = await this._loadImage(payload.url);
-            const canvas = this._unscramble(image, 50, payload.key);
-            const blob = await this._canvasToBlob(canvas);
-            return this._blobToBuffer(blob);
-        } else {
-            const uri = new URL(payload.url, this.url);
-            const request = new Request(uri, this.requestOptions);
-            const response = await fetch(request);
-            let data = await response.blob();
-            return this._blobToBuffer(data);
+        const response = await fetch(new Request(payload.url, this.requestOptions));
+        const blob = await response.blob();
+        if (!payload.key) {
+            const data = await this._blobToBuffer(blob);
+            this._applyRealMime(data);
+            return data;
         }
+        const image = await createImageBitmap(blob);
+        const canvas = this._unscramble(image, TILE_SIZE, payload.key);
+        return this._blobToBuffer(await this._canvasToBlob(canvas));
     }
 
     async _canvasToBlob(canvas) {
@@ -175,110 +235,48 @@ export default class Piccoma extends Connector {
         });
     }
 
-    _loadImage(url) {
-        return new Promise((resolve, reject) => {
-            const image = new Image();
-            image.onload = () => resolve(image);
-            image.onerror = (error) => reject(error);
-            image.src = url;
-        });
-    }
-
-    _unscramble(image, sliceSize, seed) {
-        return unscrambleImg(image, sliceSize, seed);
-    }
-}
-// from https://github.com/webcaetano/image-scramble/blob/master/unscrambleImg.js
-function unscrambleImg(img, sliceSize, seed) {
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    canvas.width = img.width;
-    canvas.height = img.height;
-    const totalParts = Math.ceil(img.width / sliceSize) * Math.ceil(img.height / sliceSize);
-    const inds = [];
-    for (let i = 0; i < totalParts; i++) {
-        inds.push(i);
-    }
-
-    const slices = getSlices(img, sliceSize);
-    for (const g in slices) {
-        const group = getGroup(slices[g]);
-        let shuffleInd = [];
-        for (let i = 0; i < slices[g].length; i++) {
-            shuffleInd.push(i);
+    /**
+     * Put the tiles back (Keiyoushi: unscrambleImg): the tiles of the same size are shuffled among themselves, every
+     * group with a new generator of the seed.
+     */
+    _unscramble(image, tileSize, seed) {
+        const canvas = document.createElement('canvas');
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext('2d');
+        const columns = Math.ceil(image.width / tileSize);
+        const rows = Math.ceil(image.height / tileSize);
+        const groups = new Map();
+        for (let index = 0; index < columns * rows; index++) {
+            const x = (index % columns) * tileSize;
+            const y = Math.floor(index / columns) * tileSize;
+            const width = Math.min(tileSize, image.width - x);
+            const height = Math.min(tileSize, image.height - y);
+            const key = `${width},${height}`;
+            if (!groups.has(key)) {
+                groups.set(key, { width, height, tiles: [] });
+            }
+            groups.get(key).tiles.push({ x, y });
         }
-        shuffleInd = _shuffleSeed_(shuffleInd, seed);
-        for (let i = 0; i < slices[g].length; i++) {
-            const s = shuffleInd[i];
-            const row = Math.floor(s / group.cols);
-            const col = s - row * group.cols;
-            const x = col * slices[g][i].width;
-            const y = row * slices[g][i].height;
-            ctx.drawImage(
-                img,
-                group.x + x,
-                group.y + y,
-                slices[g][i].width,
-                slices[g][i].height,
-                slices[g][i].x,
-                slices[g][i].y,
-                slices[g][i].width,
-                slices[g][i].height,
-            );
+        for (const { width, height, tiles } of groups.values()) {
+            const shuffled = _shuffleSeed_(tiles, seed);
+            tiles.forEach((target, index) => {
+                const source = shuffled[index];
+                context.drawImage(
+                    image,
+                    source.x,
+                    source.y,
+                    width,
+                    height,
+                    target.x,
+                    target.y,
+                    width,
+                    height,
+                );
+            });
         }
+        return canvas;
     }
-    return canvas;
-}
-
-function getGroup(slices) {
-    const self = {};
-    self.slices = slices.length;
-    self.cols = getColsInGroup(slices);
-    self.rows = slices.length / self.cols;
-    self.width = slices[0].width * self.cols;
-    self.height = slices[0].height * self.rows;
-    self.x = slices[0].x;
-    self.y = slices[0].y;
-    return self;
-}
-
-function getSlices(img, sliceSize) {
-    const totalParts = Math.ceil(img.width / sliceSize) * Math.ceil(img.height / sliceSize);
-    const verticalSlices = Math.ceil(img.width / sliceSize);
-    const slices = {};
-    for (let i = 0; i < totalParts; i++) {
-        const slice = {};
-        const row = Math.floor(i / verticalSlices);
-        const col = i - row * verticalSlices;
-        slice.x = col * sliceSize;
-        slice.y = row * sliceSize;
-        slice.width =
-            sliceSize - (slice.x + sliceSize <= img.width ? 0 : slice.x + sliceSize - img.width);
-        slice.height =
-            sliceSize - (slice.y + sliceSize <= img.height ? 0 : slice.y + sliceSize - img.height);
-        const key = `${slice.width}-${slice.height}`;
-        if (slices[key] == null) {
-            slices[key] = [];
-        }
-        slices[key].push(slice);
-    }
-    return slices;
-}
-
-function getColsInGroup(slices) {
-    if (slices.length == 1) {
-        return 1;
-    }
-    let t = 'init';
-    for (let i = 0; i < slices.length; i++) {
-        if (t == 'init') {
-            t = slices[i].y;
-        }
-        if (t != slices[i].y) {
-            return i;
-        }
-    }
-    return slices.length;
 }
 
 // from https://github.com/webcaetano/shuffle-seed

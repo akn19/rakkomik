@@ -1,13 +1,14 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+// GNTAI, as HaruNeko reads it (Keiyoushi has no extension for it)
 export default class Gntai extends Connector {
     constructor() {
         super();
         super.id = 'gntai';
         super.label = 'GNTAI';
         this.tags = ['hentai', 'spanish'];
-        this.url = 'http://www.gntai.net';
+        this.url = 'https://www.gntai.net';
     }
 
     async _getMangaFromURI(uri) {
@@ -16,13 +17,17 @@ export default class Gntai extends Connector {
         return new Manga(this, uri.pathname, data[0].textContent.trim());
     }
 
+    // the pages of the list are read until one has no entry (or only the entries of the one before)
     async _getMangas() {
         let mangaList = [];
-        let request = new Request(new URL(this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.navigation ul li:last-of-type a');
-        let pageCount = parseInt(data[0].text.trim());
-        for (let page = 1; page <= pageCount; page++) {
+        let previous = '';
+        for (let page = 1; ; page++) {
             let mangas = await this._getMangasFromPage(page);
+            let current = mangas.map((manga) => manga.id).join('\n');
+            if (mangas.length === 0 || current === previous) {
+                break;
+            }
+            previous = current;
             mangaList.push(...mangas);
         }
         return mangaList;

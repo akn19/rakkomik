@@ -6,6 +6,7 @@ export default class VerManhwas extends WordPressMadara {
         super.id = 'vermanhwas';
         super.label = 'VerManhwas';
         this.tags = ['manga', 'spanish', 'webtoon'];
-        this.url = 'https://vermanhwa.es';
+        this.url = 'https://vermanhwa.com';
+        this.chapterMode = 'ajax';
     }
 }

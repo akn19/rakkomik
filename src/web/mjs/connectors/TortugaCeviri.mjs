@@ -6,6 +6,7 @@ export default class TortugaCeviri extends WordPressMadara {
         super.id = 'tortugaceviri';
         super.label = 'Tortuga Çeviri';
         this.tags = ['manga', 'turkish'];
-        this.url = 'https://tortuga-ceviri.com';
+        this.url = 'https://tortugaceviri.com';
+        this.chapterMode = 'ajax';
     }
 }

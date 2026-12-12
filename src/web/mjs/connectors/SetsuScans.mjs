@@ -7,5 +7,6 @@ export default class SetsuScans extends WordPressMadara {
         super.label = 'SetsuScans';
         this.tags = ['manga', 'webtoon', 'english'];
         this.url = 'https://setsuscans.com';
+        this.chapterMode = 'ajax';
     }
 }

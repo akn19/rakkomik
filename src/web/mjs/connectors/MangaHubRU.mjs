@@ -1,6 +1,11 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
+/*
+ * MangaHub.ru as the extension "Mangahub" (ru) of Keiyoushi reads it: the catalog sorted by rating, the chapters from the
+ * page /chapters of a manga and the pictures from the reader.
+ */
 export default class MangaHubRU extends Connector {
     constructor() {
         super();
@@ -13,34 +18,47 @@ export default class MangaHubRU extends Connector {
     }
 
     async _getMangaFromURI(uri) {
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'source.cover');
-        let id = uri.pathname + uri.search;
-        let title = data[0].getAttribute('alt').trim();
-        return new Manga(this, id, title);
+        const request = new Request(uri, this.requestOptions);
+        const dom = await this.fetchDOM(request);
+        const heading = dom.querySelector('.detail-panel h1');
+        const title = heading
+            ? heading.textContent
+            : dom.querySelector('source.cover').getAttribute('alt');
+        // /title/<slug> and the pages below it
+        const id = '/' + uri.pathname.split('/').filter(Boolean).slice(0, 2).join('/');
+        return new Manga(this, id, title.trim());
     }
 
     async _getMangas() {
-        let mangaList = [];
-        let request = new Request(new URL('/explore', this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'ul.pagination li:nth-last-of-type(2) a');
-        let pageCount = parseInt(data[0].text.trim());
-        for (let page = 1; page <= pageCount; page++) {
-            let mangas = await this._getMangasFromPage(page);
-            mangaList.push(...mangas);
-        }
-        return mangaList;
+        const first = await this.fetchDOM(this._catalogPage(1));
+        const pageCount = Math.max(
+            1,
+            ...[...first.querySelectorAll('.pagination a')].map(
+                (link) => parseInt(link.textContent.trim()) || 1,
+            ),
+        );
+        const rest = await inParallel(
+            pagesFrom(2, pageCount),
+            async (page) => this._mangasOf(await this.fetchDOM(this._catalogPage(page))),
+            // the website answers two requests a second
+            { concurrency: 2, perSecond: 2, wait: this.wait.bind(this) },
+        );
+        return [this._mangasOf(first), ...rest].flat();
     }
 
-    async _getMangasFromPage(page) {
-        let request = new Request(new URL('/explore?page=' + page, this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.container div.card a.fw-medium');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                title: element.text.trim(),
-            };
-        });
+    _catalogPage(page) {
+        const uri = new URL('/explore/sort-is-rating', this.url);
+        if (page > 1) {
+            uri.searchParams.set('page', page);
+        }
+        return new Request(uri, this.requestOptions);
+    }
+
+    _mangasOf(dom) {
+        return [...dom.querySelectorAll('div.item-grid a.fw-medium')].map((element) => ({
+            id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+            title: element.textContent.trim(),
+        }));
     }
 
     async _getChapters(manga) {
@@ -48,7 +66,7 @@ export default class MangaHubRU extends Connector {
         let request = new Request(uri, this.requestOptions);
         let data = await this.fetchDOM(
             request,
-            'div.detail-chapters div.detail-chapter div.flex-column a',
+            '.detail-items .detail-item div.align-items-center > a',
         );
         return data.map((element) => {
             return {

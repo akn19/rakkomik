@@ -6,9 +6,10 @@ export default class COMICMeDu extends YoungChampion {
         super.id = 'comicmedu';
         super.label = 'COMIC MeDu (こみっくめづ)';
         this.tags = ['manga', 'japanese'];
-        this.url = 'https://comic-medu.com';
+        // the website moved to G-Comi (as HaruNeko and Keiyoushi, ja/gcomi, name it)
+        this.url = 'https://g-comi.jp';
         this.links = {
-            login: 'https://comic-medu.com/signin',
+            login: 'https://g-comi.jp/signin',
         };
     }
 }

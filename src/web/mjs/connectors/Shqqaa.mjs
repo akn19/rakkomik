@@ -14,7 +14,8 @@ export default class Shqqaa extends Connector {
         let request = new Request(uri, this.requestOptions);
         let data = await this.fetchDOM(request, 'head title');
         let id = uri.pathname;
-        let title = data[0].text.split(' | ')[0].trim();
+        // "مانجا <title> | ..." names the series with the word for manga
+        let title = data[0].text.split('|')[0].replace('مانجا', '').trim();
         return new Manga(this, id, title);
     }
 
@@ -47,6 +48,8 @@ export default class Shqqaa extends Connector {
     async _getPages(chapter) {
         let request = new Request(this.url + chapter.id, this.requestOptions);
         let data = await this.fetchDOM(request, 'div.img-manga source');
-        return data.map((element) => this.getAbsolutePath(element, request.url));
+        return data.map((element) =>
+            this.getAbsolutePath(element.dataset.src || element.getAttribute('src'), request.url),
+        );
     }
 }

@@ -7,30 +7,15 @@ export default class DoujinZa extends WordPressMadara {
         super.label = 'DoujinZa';
         this.tags = ['webtoon', 'thai', 'hentai'];
         this.url = 'https://doujinza.com';
-    }
-
-    async _getMangas() {
-        let mangaList = [];
-        const uri = new URL(this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.wp-pagenavi a:last-of-type');
-        const pageCount = parseInt(data[0].href.match(/([\d]+)/)[1]);
-        for (let page = 1; page <= pageCount; page++) {
-            const mangas = await this._getMangasFromPage(page);
-            mangaList.push(...mangas);
-        }
-        return mangaList;
+        this.mangaSubString = 'doujin';
     }
 
     async _getMangasFromPage(page) {
-        const uri = new URL('/page/' + page + '/', this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.item-summary div.post-title h3 a');
-        return data.map((element) => {
-            return {
-                id: element.pathname.split('/').slice(0, 3).join('/'), //some mangas are direct link to the ONLY chapter (/facepalm)
-                title: element.text.trim(),
-            };
-        });
+        const mangas = await super._getMangasFromPage(page);
+        // the stored mangas are /doujin/<slug>, and some entries link to the only chapter of a manga
+        return mangas.map((manga) => ({
+            ...manga,
+            id: manga.id.startsWith('/') ? manga.id.split('/').slice(0, 3).join('/') : manga.id,
+        }));
     }
 }

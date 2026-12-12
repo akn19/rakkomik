@@ -6,7 +6,7 @@ export default class MintManga extends ReadManga {
         super.id = 'mintmanga';
         super.label = 'MintManga';
         this.tags = ['manga', 'webtoon', 'russian'];
-        this.url = 'https://23.mintmanga.live';
+        this.url = 'https://2.mintmanga.one';
 
         this.preferSubtitleAsMangaTitle = true;
     }

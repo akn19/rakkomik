@@ -1,5 +1,6 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
 export default class PornComix extends Connector {
     constructor() {
@@ -8,6 +9,7 @@ export default class PornComix extends Connector {
         super.label = 'PornComix';
         this.tags = ['hentai', 'english'];
         this.url = 'https://bestporncomix.com';
+        this.requestOptions.headers.set('x-referer', this.url + '/');
         // Private members for internal use that can be configured by the user through settings menu (set to undefined or false to hide from settings menu!)
         this.config = {
             throttle: {
@@ -23,110 +25,90 @@ export default class PornComix extends Connector {
     }
 
     async _getMangaFromURI(uri) {
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.main div.content div.posts h2.post-title', 3);
-        let id = uri.pathname;
-        let title = data[0].textContent.trim();
-        return new Manga(this, id, title);
+        const request = new Request(uri, this.requestOptions);
+        const data = await this.fetchDOM(request, 'h1.post-title, h1.entry-title', 3);
+        return new Manga(this, uri.pathname, data[0].textContent.trim());
     }
 
-    /**
-     *
-     */
-    _getMangaListFromPages(mangaPageLinks, index) {
-        index = index || 0;
-        let request = new Request(mangaPageLinks[index], this.requestOptions);
-        return this.fetchDOM(request, 'div.main div.content div.posts div.post > a', 5).then(
-            (data) => {
-                let mangaList = data.map((element) => {
-                    return {
-                        id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                        title: element.title.trim(),
-                    };
-                });
-                if (index < mangaPageLinks.length - 1) {
-                    return this.wait(this.config.throttle.value)
-                        .then(() => this._getMangaListFromPages(mangaPageLinks, index + 1))
-                        .then((mangas) => mangaList.concat(mangas));
-                } else {
-                    return Promise.resolve(mangaList);
-                }
-            },
-        );
-    }
-
-    /**
-     *
-     */
-    _getMangaList(callback) {
-        let request = new Request(this.url, this.requestOptions);
-        this.fetchDOM(request, 'div.main div.content div.posts div.paginator a:last-of-type')
-            .then((data) => {
-                let pageCount = parseInt(data[0].href.match(/(\d+)\/?$/)[1].trim());
-                let pageLinks = [...new Array(pageCount).keys()].map(
-                    (page) => request.url + 'page/' + (page + 1) + '/',
+    async _getMangas() {
+        // the pagination names the pages up to the last one; when it names only the next few, they are followed
+        const pages = [await this._getMangasFromPage(1)];
+        for (;;) {
+            const known = Math.max(...pages.map((entry) => entry.last));
+            const tail = pages[pages.length - 1];
+            if (known > pages.length) {
+                pages.push(
+                    ...(await inParallel(
+                        pagesFrom(pages.length + 1, known),
+                        (page) => this._getMangasFromPage(page),
+                        {
+                            concurrency: 2,
+                            perSecond: 1000 / Math.max(this.config.throttle.value, 250),
+                            wait: (ms) => this.wait(ms),
+                        },
+                    )),
                 );
-                return this._getMangaListFromPages(pageLinks);
-            })
-            .then((data) => {
-                callback(null, data);
-            })
-            .catch((error) => {
-                console.error(error, this);
-                callback(error, undefined);
-            });
+            } else if (tail.next && tail.mangas.length) {
+                await this.wait(this.config.throttle.value);
+                pages.push(await this._getMangasFromPage(pages.length + 1));
+            } else {
+                break;
+            }
+        }
+        const seen = new Set();
+        return pages
+            .flatMap((entry) => entry.mangas)
+            .filter((manga) => manga.title && !seen.has(manga.id) && seen.add(manga.id));
     }
 
-    /**
-     *
-     */
-    _getChapterList(manga, callback) {
-        Promise.resolve()
-            .then(() => {
-                let chapterList = [
-                    {
-                        id: manga.id,
-                        title: manga.title,
-                        language: '',
-                    },
-                ];
-                callback(null, chapterList);
-            })
-            .catch((error) => {
-                console.error(error, manga);
-                callback(error, undefined);
-            });
-    }
-
-    /**
-     *
-     */
-    _getPageList(manga, chapter, callback) {
-        let request = new Request(this.url + chapter.id, this.requestOptions);
-        this.fetchDOM(request, 'div.posts div.single-post dl.gallery-item dt a')
-            .then((data) => {
-                let pageList = data.map((element) =>
-                    this.createConnectorURI(this.getAbsolutePath(element, request.url)),
-                );
-                callback(null, pageList);
-            })
-            .catch((error) => {
-                console.error(error, chapter);
-                callback(error, undefined);
-            });
-    }
-
-    /**
-     *
-     */
-    _handleConnectorURI(payload) {
-        let request = new Request(payload, this.requestOptions);
-        /*
-         * TODO: only perform requests when from download manager
-         * or when from browser for preview and selected chapter matches
-         */
-        return this.fetchDOM(request, 'div.posts div.single-post div.attachment-image source').then(
-            (data) => super._handleConnectorURI(this.getAbsolutePath(data[0], request.url)),
+    async _getMangasFromPage(page) {
+        // the directory of all galleries, newest first
+        const uri = new URL(page > 1 ? `/allmultking/page/${page}/` : '/allmultking/', this.url);
+        const [body] = await this.fetchDOM(new Request(uri, this.requestOptions), 'body', 5);
+        const mangas = [...body.querySelectorAll('#loops-wrapper article h2.post-title a')].map(
+            (element) => ({
+                id: this.getRootRelativeOrAbsoluteLink(element, uri.href),
+                title: element.textContent.trim(),
+            }),
         );
+        const numbers = [...body.querySelectorAll('a[href*="/allmultking/page/"]')]
+            .map((element) =>
+                parseInt(
+                    ((element.getAttribute('href') || '').match(/\/page\/(\d+)/) || [])[1],
+                    10,
+                ),
+            )
+            .filter(Number.isFinite);
+        return {
+            mangas,
+            last: Math.max(page, ...numbers),
+            next: Boolean(body.querySelector('a.nextp')),
+        };
+    }
+
+    async _getChapters(manga) {
+        // a gallery is a single chapter
+        return [{ id: manga.id, title: manga.title, language: '' }];
+    }
+
+    async _getPages(chapter) {
+        const uri = new URL(chapter.id, this.url);
+        const [body] = await this.fetchDOM(new Request(uri, this.requestOptions), 'body');
+        // the photo swipe gallery names the full images, older posts only have the images in the content
+        const gallery = [...body.querySelectorAll('.pswp-gallery__item[data-pswp-src]')];
+        if (gallery.length) {
+            return gallery.map(
+                (element) => new URL(element.getAttribute('data-pswp-src'), uri).href,
+            );
+        }
+        return [...body.querySelectorAll('div.entry-content source')]
+            .map(
+                (element) =>
+                    element.getAttribute('data-pagespeed-lazy-src') ||
+                    element.getAttribute('data-src') ||
+                    element.getAttribute('src'),
+            )
+            .filter((link) => link)
+            .map((link) => new URL(link, uri).href);
     }
 }

@@ -8,10 +8,30 @@ export default class Toonily extends WordPressMadara {
         super.label = 'Toonily';
         this.tags = ['webtoon', 'hentai', 'english'];
         this.url = 'https://toonily.com';
+        this.listMode = 'archive';
+        this.mangaSubString = 'serie';
+        this.chapterMode = 'ajax';
 
         this.queryTitleForURI = 'div.site-content div.post-title';
+        // the website leaves the mature series out of its pages without this cookie (admin-ajax ignores it)
         this.requestOptions.headers.set('x-cookie', 'toonily-mature=1');
         this.requestOptions.headers.set('x-referer', this.url);
+    }
+
+    // the series moved from /webtoon/ to /serie/: the mangas and chapters stored before keep their old links
+    _withCurrentPath(id) {
+        return String(id).replace(
+            /^((?:https?:\/\/[^/]+)?)\/webtoon\//,
+            `$1/${this.mangaSubString}/`,
+        );
+    }
+
+    async _getChapters(manga) {
+        return super._getChapters({ ...manga, id: this._withCurrentPath(manga.id) });
+    }
+
+    async _getPages(chapter) {
+        return super._getPages({ ...chapter, id: this._withCurrentPath(chapter.id) });
     }
 
     async _getMangaFromURI(uri) {
@@ -25,29 +45,5 @@ export default class Toonily extends WordPressMadara {
         });
         const title = (element.content || element.textContent).trim();
         return new Manga(this, uri, title);
-    }
-
-    async _getMangas() {
-        let mangaList = [];
-        let request = new Request(this.url + this.path, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.wp-pagenavi > a.last');
-        let pageCount = parseInt(data[0].href.match(/(\d+)\/?$/)[1]);
-        for (let page = 1; page <= pageCount; page++) {
-            let mangas = await this._getMangasFromPage(page);
-            mangaList.push(...mangas);
-        }
-        return mangaList;
-    }
-
-    async _getMangasFromPage(page) {
-        const uri = new URL(`/page/${page}/`, this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, this.queryMangas);
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.text.trim(),
-            };
-        });
     }
 }

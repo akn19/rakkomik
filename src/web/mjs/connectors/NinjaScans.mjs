@@ -6,6 +6,7 @@ export default class NinjaScans extends WordPressMadara {
         super.id = 'ninjascans';
         super.label = 'NinjaScans';
         this.tags = ['manga', 'high-quality', 'english', 'scanlation'];
-        this.url = 'https://ninjascans.com';
+        this.url = 'https://ninjacomics.xyz';
+        this.chapterMode = 'ajax';
     }
 }

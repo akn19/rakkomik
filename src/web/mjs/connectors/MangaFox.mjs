@@ -1,7 +1,14 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 import { sha256Bytes, bytesToHex } from '../engine/Crypto.mjs';
 
+/**
+ * The website as the extension of Keiyoushi reads it: the directory (/directory/<page>.html) lists the series, the page
+ * of a series its chapters, and the mobile website shows all the images of a chapter on one page
+ * (m.fanfox.net/roll_manga/..., with the cookie `readway=2`), no script of the reader needed. A subclass for another
+ * website of the same kind (MangaHere) reads the images from the desktop reader as before.
+ */
 export default class MangaFox extends Connector {
     constructor() {
         super();
@@ -10,9 +17,10 @@ export default class MangaFox extends Connector {
         this.tags = ['manga', 'english'];
         this.url = 'https://fanfox.net';
         this.requestOptions.headers.set('x-cookie', 'isAdult=1');
-        this.pageLoadDelay = 50;
+        // the mobile website, which shows all the images of a chapter on one page
+        this.mobileURL = 'https://m.fanfox.net';
 
-        // this script uses chapterfun.ashx instead of chapter_bar.js as in MangaHere
+        // the desktop reader (see _getPagesFromReader) uses chapterfun.ashx instead of chapter_bar.js as in MangaHere
         this.scriptSource = 'chapterfun.ashx';
 
         //ads pictures SHA256 hashes to remove from the pages list
@@ -64,50 +72,78 @@ export default class MangaFox extends Connector {
     }
 
     async _getMangas() {
-        let mangaList = [];
-        let request = new Request(new URL('/directory/', this.url), this.requestOptions);
-        let data = await this.fetchDOM(
-            request,
-            'div.pager-list div.pager-list-left a:nth-last-child(2)',
+        const dom = await this._getDirectoryPage(1);
+        // the number of the last page is the highest one of the pager
+        const last = Math.max(
+            1,
+            ...[...dom.querySelectorAll('div.pager-list-left a')].map(
+                (link) => parseInt(link.text.trim(), 10) || 0,
+            ),
         );
-        let pageCount = parseInt(data[0].text.trim());
-        for (let page = 1; page <= pageCount; page++) {
-            let mangas = await this._getMangasFromPage(page);
-            mangaList.push(...mangas);
-        }
-        return mangaList;
+        // the website allows a request in a second
+        const pages = await inParallel(pagesFrom(2, last), (page) => this._getDirectoryPage(page), {
+            concurrency: 2,
+            perSecond: 1,
+            wait: (ms) => this.wait(ms),
+        });
+        const mangas = new Map();
+        [dom, ...pages]
+            .flatMap((page) => [...page.querySelectorAll('ul.manga-list-1-list li')])
+            // the first link of an entry (the cover) has the title
+            .map((entry) => entry.querySelector('a[href]'))
+            .filter((element) => element && element.title)
+            .forEach((element) => {
+                const id = this.getRootRelativeOrAbsoluteLink(element, this.url);
+                mangas.set(id, { id, title: element.title.trim() });
+            });
+        return [...mangas.values()];
     }
 
-    async _getMangasFromPage(page) {
-        let uri = new URL(`/directory/${page}.htm`, this.url);
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(
-            request,
-            'div.manga-list-1 ul li p.manga-list-1-item-title a',
-            3,
-        );
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.title.trim(),
-            };
-        });
+    async _getDirectoryPage(page) {
+        const uri = new URL(page > 1 ? `/directory/${page}.html` : '/directory/', this.url);
+        return this.fetchDOM(new Request(uri, this.requestOptions), undefined, 3);
     }
 
     async _getChapters(manga) {
-        let uri = new URL(manga.id, this.url);
-        let data = await this.fetchDOM(uri, 'div#chapterlist ul li a');
-        // TODO: license element check ... (e.g. ???)
+        const uri = new URL(manga.id, this.url);
+        const data = await this.fetchDOM(
+            new Request(uri, this.requestOptions),
+            'ul.detail-main-list li a',
+        );
         return data.map((element) => {
+            const name = element.querySelector('p.title3, div.detail-main-list-main p');
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.querySelector('p.title3').innerText.replace(manga.title, '').trim(),
+                title: (name ? name.textContent : element.title).replace(manga.title, '').trim(),
                 language: 'english',
             };
         });
     }
 
     async _getPages(chapter) {
+        // only the mobile website of this website (not the one of a subclass for another website)
+        if (new URL(this.mobileURL).hostname !== 'm.' + new URL(this.url).hostname) {
+            return this._getPagesFromReader(chapter);
+        }
+        // /manga/<slug>/c001/1.html => m.fanfox.net/roll_manga/<slug>/c001/1.html
+        const path = new URL(chapter.id, this.url).pathname.replace('/manga/', '/roll_manga/');
+        const request = new Request(new URL(path, this.mobileURL), this.requestOptions);
+        request.headers.set('x-cookie', 'isAdult=1; readway=2');
+        request.headers.set('x-referer', this.mobileURL + '/');
+        const data = await this.fetchDOM(request, '#viewer source');
+        return data
+            .map((element) => element.dataset.original || element.getAttribute('src'))
+            .filter(Boolean)
+            .map((link) =>
+                this.createConnectorURI({
+                    url: new URL(link, request.url).href,
+                    referer: this.mobileURL + '/',
+                }),
+            );
+    }
+
+    // the images from the script of the desktop reader, in a window
+    async _getPagesFromReader(chapter) {
         const uri = new URL(chapter.id, this.url);
         let request = new Request(uri, this.requestOptions);
         const pages = await Engine.Request.fetchUI(request, this.script);

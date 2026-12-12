@@ -1,11 +1,12 @@
-import WordPressMadara from './templates/WordPressMadara.mjs';
+import MangaNel from './MangaNel.mjs';
 
-export default class MangaNato extends WordPressMadara {
+// The website runs MangaBox: www.saiyanmanga.com is the current mirror of the Manganato extension of Keiyoushi
+export default class MangaNato extends MangaNel {
     constructor() {
         super();
         super.id = 'manga-nato';
         super.label = 'Manga Nato';
         this.tags = ['manga', 'webtoon', 'english'];
-        this.url = 'https://manga-nato.com';
+        this.url = 'https://www.saiyanmanga.com';
     }
 }

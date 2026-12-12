@@ -6,11 +6,10 @@ export default class SeinagiFansubEN extends FoolSlide {
         super.id = 'seinagifansub-en';
         super.label = 'SeinagiFansub (EN)';
         this.tags = ['manga', 'high-quality', 'english', 'scanlation'];
-        this.url = 'https://seinagi.org.es';
+        this.url = 'https://reader.seinagi.org.es';
         this.links = {
-            login: 'https://seinagi.org.es/forum/index.php?action=login',
+            login: 'https://reader.seinagi.org.es/forum/index.php?action=login',
         };
-        this.path = '/reader/directory/';
         this.language = 'english';
     }
 }

@@ -1,5 +1,6 @@
 import MangaReaderCMS from './templates/MangaReaderCMS.mjs';
 
+// Read as the Manga18 multisrc of Keiyoushi reads it (Manga18.Club)
 export default class MangaEighteenClub extends MangaReaderCMS {
     constructor() {
         super();
@@ -8,39 +9,55 @@ export default class MangaEighteenClub extends MangaReaderCMS {
         this.tags = ['webtoon', 'hentai', 'english'];
         this.url = 'https://manga18.club';
 
-        this.queryChapters = 'ul li div.item a.chapter_num';
-        this.queryPages = 'div.imageChap source.img-responsive';
-        this.queryTitleForURI = '.detail_name h1';
+        this.queryChapters = 'div.chapter_box .item';
+        this.queryTitleForURI = 'div.detail_name > h1, .detail_name h1';
         this.language = 'en';
     }
 
+    // the website is read with plain requests (an anti-bot check on the way is handled by them): no window is needed
+    async _initializeConnector() {}
+
     async _getMangas() {
-        let mangaList = [];
-        for (let page = 1, run = true; run; page++) {
-            let mangas = await this._getMangasFromPage(page);
-            mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
-        }
-        return mangaList;
+        return this._getMangasFromPages(
+            (page) => new URL(`/list-manga/${page}`, this.url),
+            'div.story_item div.mg_info > div.mg_name a',
+            (anchor) => ({
+                id: this.getRootRelativeOrAbsoluteLink(anchor, this.url),
+                title: anchor.textContent.trim(),
+            }),
+            '.pagination > li:last-child:not(.active)',
+        );
     }
 
-    async _getMangasFromPage(page) {
-        const uri = new URL('/list-manga/' + page, this.url);
-        const request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.story_item div.mg_info div.mg_name > a');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                title: element.text.trim(),
-            };
-        });
+    async _getChapters(manga) {
+        const request = new Request(new URL(manga.id, this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, this.queryChapters);
+        return data
+            .map((item) => item.querySelector('a'))
+            .filter(Boolean)
+            .map((anchor) => ({
+                id: this.getRootRelativeOrAbsoluteLink(anchor, this.url),
+                title:
+                    anchor.textContent.replace(manga.title, '').trim() || anchor.textContent.trim(),
+                language: this.language,
+            }));
     }
 
     async _getPages(chapter) {
-        const uri = new URL(chapter.id, this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'script[type="text/javascript"]:not([src])');
-        return JSON.parse(
-            '[' + data[0].textContent.match(/var slides_p_path = \[([^\]]*),\];/)[1] + ']',
-        ).map((link) => atob(link));
+        const request = new Request(new URL(chapter.id, this.url), this.requestOptions);
+        const scripts = await this.fetchDOM(request, 'script:not([src])');
+        const script = scripts.find((element) => element.textContent.includes('slides_p_path'));
+        if (!script) {
+            throw new Error('The list of the images of the chapter was not found!');
+        }
+        // `var slides_p_path = ["<Base64 of a link>", ...,];`
+        return script.textContent
+            .split('slides_p_path')[1]
+            .split('[')[1]
+            .split(']')[0]
+            .split(',')
+            .map((entry) => entry.replace(/["'\s]/g, ''))
+            .filter(Boolean)
+            .map((encoded) => new URL(atob(encoded), this.url).href);
     }
 }

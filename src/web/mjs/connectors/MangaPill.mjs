@@ -8,7 +8,8 @@ export default class MangaPill extends Connector {
         super.label = 'Mangapill';
         this.tags = ['manga', 'english'];
         this.url = 'https://mangapill.com';
-        this.requestOptions.headers.set('x-referer', this.url);
+        // the image CDN only answers requests that come from the website
+        this.requestOptions.headers.set('x-referer', this.url + '/');
     }
 
     async _getMangaFromURI(uri) {
@@ -18,45 +19,56 @@ export default class MangaPill extends Connector {
     }
 
     async _getMangas() {
-        let mangaList = [];
-        for (let page = 1, run = true; run; page++) {
-            let mangas = await this._getMangasFromPage(page);
-            mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
+        // a search without a query and without filters lists every manga of the website
+        const mangaList = [];
+        const seen = new Set();
+        for (let page = 1; ; page++) {
+            const { mangas, next } = await this._getMangasFromPage(page);
+            const fresh = mangas.filter((manga) => !seen.has(manga.id) && seen.add(manga.id));
+            mangaList.push(...fresh);
+            if (!next || !fresh.length) {
+                return mangaList;
+            }
         }
-        return mangaList;
     }
 
     async _getMangasFromPage(page) {
-        let uri = new URL(
-            '/search?q=&type=&status=&genre=Action&genre=Adventure&genre=Cars&genre=Comedy&genre=Dementia&genre=Demons&genre=Doujinshi&genre=Drama&genre=Ecchi&genre=Fantasy&genre=Game&genre=Gender+Bender&genre=Harem&genre=Hentai&genre=Historical&genre=Horror&genre=Isekai&genre=Josei&genre=Kids&genre=Magic&genre=Martial+Arts&genre=Mecha&genre=Military&genre=Music&genre=Mystery&genre=Parody&genre=Police&genre=Psychological&genre=Romance&genre=Samurai&genre=School&genre=Sci-Fi&genre=Seinen&genre=Shoujo&genre=Shoujo+Ai&genre=Shounen&genre=Shounen+Ai&genre=Slice+of+Life&genre=Space&genre=Sports&genre=Super+Power&genre=Supernatural&genre=Thriller&genre=Vampire&genre=Yaoi&genre=Yuri',
-            this.url,
-        );
+        const uri = new URL('/search', this.url);
         uri.searchParams.set('page', page);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.container a.mb-2');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                title: element.text.trim(),
-            };
-        });
+        uri.searchParams.set('q', '');
+        uri.searchParams.set('status', '');
+        uri.searchParams.set('type', '');
+        const [body] = await this.fetchDOM(new Request(uri, this.requestOptions), 'body');
+        const mangas = [...body.querySelectorAll('.grid > div:not([class])')]
+            .map((element) => {
+                const link = element.querySelector('a[href^="/manga/"]');
+                const title = element.querySelector('div.line-clamp-2');
+                return link && title
+                    ? {
+                          id: this.getRootRelativeOrAbsoluteLink(link, this.url),
+                          title: title.textContent.trim(),
+                      }
+                    : undefined;
+            })
+            .filter((manga) => manga);
+        return { mangas, next: Boolean(body.querySelector('a.btn.btn-sm')) };
     }
 
     async _getChapters(manga) {
         const uri = new URL(manga.id, this.url);
         const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div#chapters div a');
+        const data = await this.fetchDOM(request, '#chapters > div > a');
         return data.map((element) => {
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.text.trim(),
+                title: element.textContent.trim(),
             };
         });
     }
 
     async _getPages(chapter) {
-        let request = new Request(new URL(chapter.id, this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'source');
+        const request = new Request(new URL(chapter.id, this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, 'picture source[data-src]');
         return data.map((element) =>
             this.createConnectorURI(this.getAbsolutePath(element.dataset.src, request.url)),
         );

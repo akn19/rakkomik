@@ -6,6 +6,10 @@ export default class MangaLover extends WordPressMadara {
         super.id = 'mangalover';
         super.label = '3asq (مانجا العاشق)';
         this.tags = ['manga', 'arabic'];
-        this.url = 'https://3asq.org';
+        this.url = 'https://3asq.online';
+        this.listMode = 'archive';
+        // links that open in a new tab lead elsewhere
+        this.queryMangas = 'div.post-title h3 a:not([target])';
+        this.chapterMode = 'ajax';
     }
 }

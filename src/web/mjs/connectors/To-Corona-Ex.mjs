@@ -1,15 +1,21 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * コロナEX (to-corona-ex.com), as the CoronaEx extension of Keiyoushi reads it (src/ja/coronaex of
+ * keiyoushi/extensions-source, 2026-12): comics and episodes come from api.to-corona-ex.com (cursor pages), the pages
+ * from /episodes/<id>/begin_reading. A scrambled image names its tile map in `drm_hash` (base64: columns, rows, then the
+ * source tile of every target tile). Episodes for subscribers are listed when the session of the website has one; the
+ * login itself is left to the website.
+ */
 export default class ToCoronaEx extends Connector {
     constructor() {
         super();
         super.id = 'to-corona-ex';
         super.label = 'コロナ (to-corona-ex)';
         this.tags = ['manga', 'japanese'];
-        this.url = 'https://to-corona-ex.com/';
+        this.url = 'https://to-corona-ex.com';
         this.apiurl = 'https://api.to-corona-ex.com';
-        this.cdnurl = 'https://cdn.to-corona-ex.com';
         this.apikey = 'K4FWy7Iqott9mrw37hDKfZ2gcLOwO-kiLHTwXT8ad1E=';
         this.requestOptions.headers.set('X-API-Environment-Key', this.apikey);
     }
@@ -69,7 +75,7 @@ export default class ToCoronaEx extends Connector {
                 let request = new Request(uri, this.requestOptions);
                 let subdata = await this.fetchJSON(request);
                 hasSubscription = subdata.subscription_service_status == 'enabled';
-            } catch (_e) {
+            } catch {
                 //page will give 401 if not loggedin
                 hasSubscription = false;
             }
@@ -157,7 +163,7 @@ export default class ToCoronaEx extends Connector {
     }
 
     async _handleConnectorURI(payload) {
-        if (!payload.includes(`${this.cdnurl}/pages/images/`)) {
+        if (!new URL(payload).searchParams.get('drm_hash')) {
             return super._handleConnectorURI(payload);
         }
         let data = await this.prepareForDescramble(payload);
@@ -167,8 +173,10 @@ export default class ToCoronaEx extends Connector {
     }
 
     async prepareForDescramble(scrambledImageURL) {
-        let uri = new URL(scrambledImageURL);
-        let descrambleKey = uri.search.substring(10, uri.search.indexOf('&'));
+        // the tile map is the parameter `drm_hash`, wherever it stands in the query
+        const descrambleKey = new URL(scrambledImageURL).searchParams
+            .get('drm_hash')
+            .replace(/ /g, '+');
         let res = await fetch(scrambledImageURL, this.requestOptions);
         let data = await res.blob();
         let bitmap = await createImageBitmap(data);

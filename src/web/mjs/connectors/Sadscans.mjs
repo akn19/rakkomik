@@ -7,45 +7,62 @@ export default class Sadscans extends Connector {
         super.id = 'sadscans';
         super.label = 'Sadscans';
         this.tags = ['manga', 'turkish', 'scanlation'];
-        this.url = 'https://sadscans.com';
+        this.url = 'https://sadscans.net';
     }
 
     async _getMangaFromURI(uri) {
         const request = new Request(uri, this.requestOptions);
-        const id = uri.pathname;
-        const title = await this.fetchDOM(request, 'div.title h2')[0].textContent.trim();
-        return new Manga(this, id, title);
+        const [data] = await this.fetchDOM(request, 'div.container h1');
+        return new Manga(this, uri.pathname, data.textContent.trim());
     }
 
     async _getMangas() {
-        const uri = new URL('/series', this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.series-list');
-        return data.map((item) => {
+        const request = new Request(new URL('/seriler', this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, 'a.block.group');
+        return data.map((element) => {
             return {
-                id: item.querySelector('a').pathname,
-                title: item.querySelector('h2').textContent.trim(),
+                id: this.getRootRelativeOrAbsoluteLink(element, request.url),
+                title: element.querySelector('h3').textContent.trim(),
             };
         });
     }
 
     async _getChapters(manga) {
-        const uri = new URL(manga.id, this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.chap-link div.link a');
-        return data.map((item) => {
+        // the chapters come from the tRPC API of the website, for the slug of the series
+        const uri = new URL('/api/trpc/seriesSingle.getSeriesData', this.url);
+        uri.searchParams.set('batch', '1');
+        uri.searchParams.set(
+            'input',
+            JSON.stringify({ 0: { json: { sef: manga.id.split('/').filter(Boolean).pop() } } }),
+        );
+        const [data] = await this.fetchJSON(new Request(uri, this.requestOptions));
+        return data.result.data.json.chapters.map((chapter) => {
             return {
-                id: item.pathname,
-                title: item.textContent.trim(),
-                language: '',
+                id: this.getRootRelativeOrAbsoluteLink(chapter.href, this.url),
+                title: `${chapter.no}. Bölüm - ${chapter.name}`,
             };
         });
     }
 
     async _getPages(chapter) {
-        const uri = new URL(chapter.id, this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.swiper-slide source');
-        return data.map((x) => x.src);
+        // the reader puts its images into the page with a script
+        const script = `
+            new Promise((resolve, reject) => {
+                const started = Date.now();
+                const poll = () => {
+                    const images = [...document.querySelectorAll('.reader-img')].map((image) => image.src).filter(Boolean);
+                    if (images.length > 0) {
+                        resolve(images);
+                    } else if (Date.now() - started > 20000) {
+                        reject(new Error('No images were found in the reader of the chapter!'));
+                    } else {
+                        setTimeout(poll, 500);
+                    }
+                };
+                setTimeout(poll, 2000);
+            });
+        `;
+        const request = new Request(new URL(chapter.id, this.url), this.requestOptions);
+        return Engine.Request.fetchUI(request, script);
     }
 }

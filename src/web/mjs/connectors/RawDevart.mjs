@@ -1,83 +1,72 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * Rawdevart (rawdevart.art), as the Rawdevart extension of Keiyoushi (src/ja/rawdevartart on the rawspa theme) and
+ * HaruNeko read it: everything comes from the JSON of /spa/. A manga is /g/ne<id> on the website and is kept by its
+ * number, a chapter (/read/ne<id>/chapter-<number>) by its number.
+ */
 export default class RawDevart extends Connector {
     constructor() {
         super();
         super.id = 'rawdevart';
         super.label = 'Rawdevart';
         this.tags = ['manga', 'raw', 'japanese'];
-        this.url = 'https://rawdevart.com';
+        this.url = 'https://rawdevart.art';
         this.links = {
-            login: 'https://rawdevart.com/login/',
+            login: 'https://rawdevart.art/login/',
         };
+        this.requestOptions.headers.set('x-referer', this.url + '/');
+    }
+
+    async _api(path) {
+        return this.fetchJSON(
+            new Request(new URL('/spa/' + path, this.url), this.requestOptions),
+            3,
+        );
     }
 
     async _getMangaFromURI(uri) {
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.manga-top-info h1.title');
-        let id = uri.pathname;
-        let title = data[0].textContent.trim();
-        return new Manga(this, id, title);
+        // /g/ne<id> (manga) or /read/ne<id>/chapter-<number> (chapter)
+        const id = uri.pathname.split('/').filter(Boolean)[1].replace(/^ne/, '');
+        const { detail } = await this._api('manga/' + id);
+        return new Manga(this, String(detail.manga_id), detail.manga_name.trim());
     }
 
     async _getMangas() {
-        let mangaList = [];
-        let request = new Request(this.url, this.requestOptions);
-        let data = await this.fetchDOM(request, 'ul.pagination li:last-of-type a.page-link');
-        let pageCount = parseInt(data[0].href.match(/page=(\d+)/)[1]);
-        for (let page = 1; page <= pageCount; page++) {
-            let mangas = await this._getMangasFromPage(page);
+        const mangaList = [];
+        for (let page = 1, run = true; run; page++) {
+            const data = await this._api('latest-manga?page=' + page);
+            const mangas = (data.manga_list || []).map((manga) => ({
+                id: String(manga.manga_id),
+                title: manga.manga_name.trim(),
+            }));
             mangaList.push(...mangas);
+            run = mangas.length > 0 && data.pagi && data.pagi.button && data.pagi.button.next > 0;
         }
-        return mangaList;
-    }
-
-    async _getMangasFromPage(page) {
-        let request = new Request(this.url + '/?page=' + page, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.card-body div.card div.overlay a.head');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                title: element.text.trim(),
-            };
-        });
+        const seen = new Set();
+        return mangaList.filter((manga) => !seen.has(manga.id) && seen.add(manga.id));
     }
 
     async _getChapters(manga) {
-        // https://rawdevart.com/api/chapters.json?comic=666&ordering=volume%2Cnum%2Csnum&n=1000
-        let chapterList = [];
-        let request = new Request(new URL(manga.id, this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'ul.pagination li:last-of-type a.page-link');
-        let pageCount = data.length === 0 ? 1 : parseInt(data[0].href.match(/page=(\d+)/)[1]);
-        for (let page = 1; page <= pageCount; page++) {
-            let chapters = await this._getChaptersFromPage(manga, page);
-            chapterList.push(...chapters);
-        }
-        return chapterList;
-    }
-
-    async _getChaptersFromPage(manga, page) {
-        let request = new Request(
-            new URL(`${manga.id}?page=${page}`, this.url),
-            this.requestOptions,
-        );
-        let data = await this.fetchDOM(
-            request,
-            'div.manga-body-right div.card-body div.list-group-item a',
-        );
-        return data.map((element) => {
+        const { chapters } = await this._api('manga/' + manga.id);
+        return (chapters || []).map((chapter) => {
+            const number = String(chapter.chapter_number).replace(/\.0$/, '');
+            const title = (chapter.chapter_title || '').trim();
             return {
-                id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                title: element.title.trim(),
+                id: number,
+                title: title ? `Ch. ${number} - ${title}` : `Chapter ${number}`,
                 language: '',
             };
         });
     }
 
     async _getPages(chapter) {
-        let request = new Request(this.url + chapter.id, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div#img-container source');
-        return data.map((element) => this.getAbsolutePath(element.dataset.src, request.url));
+        const { chapter_detail: detail } = await this._api(
+            `manga/${chapter.manga.id}/${chapter.id}`,
+        );
+        return [...this.createDOM(detail.chapter_content).querySelectorAll('source[data-src]')].map(
+            (image) => this.getAbsolutePath(image.dataset.src, detail.server || this.url),
+        );
     }
 }

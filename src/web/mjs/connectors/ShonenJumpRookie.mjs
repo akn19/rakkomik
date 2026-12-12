@@ -13,97 +13,82 @@ export default class ShonenJumpRookie extends Connector {
         };
     }
 
-    // Fetch API does not provide access to custom headers => use XmlHTTPRequest instead
-    async _fetchWithHeaders(request) {
+    /*
+     * The next page of the list is named by the header Tky-Link-Rel-Next, which the Fetch API does not let read here
+     * => XMLHttpRequest
+     */
+    async _fetchWithHeaders(url) {
         return new Promise((resolve, reject) => {
-            var xhttp = new XMLHttpRequest();
+            const xhttp = new XMLHttpRequest();
             xhttp.onreadystatechange = function () {
                 if (this.readyState == 4) {
                     if (this.status == 200) {
-                        let headers = new Headers();
-                        let next = xhttp.getResponseHeader('Tky-Link-Rel-Next');
-                        if (next) {
-                            headers.set('tky-link-rel-next', next);
-                        }
                         resolve({
-                            headers: headers,
-                            text: async () => xhttp.responseText,
+                            next: xhttp.getResponseHeader('Tky-Link-Rel-Next'),
+                            text: xhttp.responseText,
                         });
                     } else {
-                        reject(new Error('Connection failed with status: ' + this.status == 200));
+                        reject(
+                            new Error(
+                                `Failed to receive content from "${url}" (status: ${this.status})`,
+                            ),
+                        );
                     }
                 }
             };
-            xhttp.open('GET', request.url, true);
+            xhttp.open('GET', url, true);
+            xhttp.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
             xhttp.send();
         });
     }
 
     async _getMangaFromURI(uri) {
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.series-title-container h1.series-title');
-        let id = uri.pathname + uri.search;
-        let title = data[0].textContent.trim();
-        return new Manga(this, id, title);
+        const request = new Request(uri, this.requestOptions);
+        const [title] = await this.fetchDOM(request, 'h1.series-title, .series-title');
+        return new Manga(this, uri.pathname, title.textContent.trim());
     }
 
+    // the series of the API of the website, the next page named by Tky-Link-Rel-Next (Keiyoushi: src/ja/jumprookie)
     async _getMangas() {
-        let request = new Request(this.url, this.requestOptions);
-        let data = await this.fetchDOM(request, 'section#popular-series');
-
-        let mangaList = [
-            ...data[0].querySelectorAll('ol.series-box-list li section.series-contents a'),
-        ].map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.querySelector('h1.series-title').textContent.trim(),
-            };
-        });
-        let mangas = await this._getMangasFromPage(
-            data[0].querySelector('ol[data-series-read-more-url]').dataset.seriesReadMoreUrl,
-        );
-        mangaList.push(...mangas);
-        return mangaList;
-    }
-
-    async _getMangasFromPage(url) {
-        let request = new Request(new URL(url, this.url), { mode: 'cors' });
-        let response = await this._fetchWithHeaders(request);
-        let data = await response.text();
-        let mangas = [...this.createDOM(data).querySelectorAll('li section.series-contents a')].map(
-            (element) => {
-                return {
-                    id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                    title: element.querySelector('h1.series-title').textContent.trim(),
-                };
-            },
-        );
-        let next = response.headers.get('tky-link-rel-next');
-        if (next) {
-            return mangas.concat(await this._getMangasFromPage(next));
-        } else {
-            return mangas;
+        const mangas = [];
+        const seen = new Set();
+        let url = new URL('/api/media/series_list?type=popular', this.url).href;
+        while (url) {
+            const { next, text } = await this._fetchWithHeaders(url);
+            const fresh = [...this.createDOM(text).querySelectorAll('section.series-contents')]
+                .map((element) => {
+                    const link = element.querySelector('a');
+                    const title = element.querySelector('.series-title');
+                    return (
+                        link &&
+                        title && {
+                            id: this.getRootRelativeOrAbsoluteLink(link, this.url),
+                            title: title.textContent.trim(),
+                        }
+                    );
+                })
+                .filter((manga) => manga && !seen.has(manga.id) && seen.add(manga.id));
+            mangas.push(...fresh);
+            url = next && fresh.length ? new URL(next, this.url).href : null;
         }
+        return mangas;
     }
 
     async _getChapters(manga) {
-        let request = new Request(new URL(manga.id, this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'ul#episode-list li a.episode-content');
-        return data.map((element) => {
-            return {
+        const request = new Request(new URL(manga.id, this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, '#episode-list > li a.episode-content');
+        // the oldest comes first
+        return data
+            .map((element) => ({
                 id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                title: element.querySelector('span.episode-title').textContent.trim(),
-                language: '',
-            };
-        });
+                title: element.querySelector('.episode-title').textContent.trim(),
+            }))
+            .reverse();
     }
 
     async _getPages(chapter) {
-        let request = new Request(this.url + chapter.id, this.requestOptions);
-        let data = await this.fetchDOM(
-            request,
-            'div.image-container p.page-area source.js-page-image',
-        );
+        const request = new Request(new URL(chapter.id, this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, 'source.js-page-image');
         return data.map((element) => this.getAbsolutePath(element, request.url));
     }
 }

@@ -22,13 +22,16 @@ export default class mkzhan extends MH {
             this.requestOptions,
         );
         const data = await this.fetchJSON(request);
+        // the API names the first chapter first
         return data.code == 200
-            ? data.data.map((element) => {
-                  return {
-                      id: element.chapter_id,
-                      title: element.title.trim(),
-                  };
-              })
+            ? data.data
+                  .map((element) => {
+                      return {
+                          id: element.chapter_id,
+                          title: element.title.trim(),
+                      };
+                  })
+                  .reverse()
             : [];
     }
 

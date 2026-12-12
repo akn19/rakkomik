@@ -1,6 +1,11 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * Page Kakao, as HaruNeko reads it (Kakaopage.ts): the series, its chapters and the images of a chapter come from the
+ * REST API of bff-page.kakao.com, which took the place of the GraphQL API of page.kakao.com. Only the chapters that
+ * can be read without buying them have images.
+ */
 export default class kakaopage extends Connector {
     constructor() {
         super();
@@ -8,22 +13,23 @@ export default class kakaopage extends Connector {
         super.label = 'Page Kakao (카카오페이지) ';
         this.tags = ['webtoon', 'manga', 'korean'];
         this.url = 'https://page.kakao.com';
+        this.apiURL = 'https://bff-page.kakao.com/api/gateway/api/';
         this.requestOptions.headers.set('x-origin', this.url);
         this.requestOptions.headers.set('x-referer', this.url);
     }
 
+    async _fetchAPI(endpoint) {
+        return this.fetchJSON(new Request(new URL(endpoint, this.apiURL), this.requestOptions));
+    }
+
+    // `/content/<id>` (or the old `?seriesId=<id>`): the series
     async _getMangaFromURI(uri) {
-        uri = new URL(uri);
-        const request = new Request(uri, this.requestOptions);
-        let id =
+        const match = uri.pathname.match(/\/content\/(\d+)/);
+        const id =
             uri.searchParams.get('seriesId') ||
-            uri.pathname
-                .split('/')
-                .filter((part) => part)
-                .pop();
-        let data = await this.fetchDOM(request, 'meta[property="og:title"]', 3);
-        let title = data[0].content.trim();
-        return new Manga(this, id, title);
+            (match ? match[1] : uri.pathname.split('/').filter(Boolean).pop());
+        const { result } = await this._fetchAPI(`v1/content/overview?series_id=${id}`);
+        return new Manga(this, id, result.content.title.trim());
     }
 
     async _getMangas() {
@@ -33,159 +39,23 @@ export default class kakaopage extends Connector {
     }
 
     async _getChapters(manga) {
-        let nextCursor = '';
-        const chapterList = [];
-        for (let run = true; run;) {
-            const data = await this._getChaptersFromPage(manga, nextCursor);
-
-            const chapters = data.contentHomeProductList.edges.map((chapter) => {
-                return {
-                    id: chapter.node.single.productId,
-                    title: chapter.node.single.title.replace(manga.title, '').trim(),
-                };
-            });
-
-            nextCursor = data.contentHomeProductList.pageInfo.hasNextPage
-                ? data.contentHomeProductList.pageInfo.endCursor
-                : null;
-            chapterList.push(...chapters);
-            if (nextCursor == null) {
-                run = false;
-            }
-        }
-        return chapterList;
-    }
-
-    async _getChaptersFromPage(manga, nextCursor) {
-        const gql = {
-            operationName: 'contentHomeProductList',
-            variables: {
-                boughtOnly: false,
-                seriesId: manga.id,
-                sortType: 'asc',
-                after: nextCursor,
-            },
-            query: `query contentHomeProductList(
-                 $after: String
-                 $before: String
-                 $first: Int
-                 $last: Int
-                 $seriesId: Long!
-                 $boughtOnly: Boolean
-                 $sortType: String
-               ) {
-                 contentHomeProductList(
-                   seriesId: $seriesId
-                   after: $after
-                   before: $before
-                   first: $first
-                   last: $last
-                   boughtOnly: $boughtOnly
-                   sortType: $sortType
-                 ) {
-                   totalCount
-                   pageInfo {
-                     hasNextPage
-                     endCursor
-                     hasPreviousPage
-                     startCursor
-                   }
-                   selectedSortOption {
-                     id
-                     name
-                     param
-                   }
-                   sortOptionList {
-                     id
-                     name
-                     param
-                   }
-                   edges {
-                     cursor
-                     node {
-                       ...SingleListViewItem
-                     }
-                   }
-                 }
-               }
-               
-               fragment SingleListViewItem on SingleListViewItem {
-                 id
-                 type
-                 single {
-                   productId
-                   id
-                   isFree
-                   thumbnail
-                   title
-                   slideType
-                 }
-               }            
-                `,
-        };
-        return await this.fetchGraphQL(
-            this.url + '/graphql',
-            gql.operationName,
-            gql.query,
-            gql.variables,
+        const { result } = await this._fetchAPI(
+            `v2/content/product/list?series_id=${manga.id}&cursor_index=0&window_size=9999`,
         );
+        return result.list
+            .map(({ item }) => ({
+                id: item.product_id,
+                title: item.title.replace(manga.title, '').trim() || item.title.trim(),
+            }))
+            .reverse();
     }
 
     async _getPages(chapter) {
-        const gql = {
-            operationName: 'viewerInfo',
-            variables: {
-                productId: chapter.id,
-                seriesId: parseInt(chapter.manga.id),
-            },
-            query: `query viewerInfo($seriesId: Long!, $productId: Long!) {
-                viewerInfo(seriesId: $seriesId, productId: $productId) {
-                  viewerData {
-                     ...ImageViewerData
-                    __typename
-                  }
-                  __typename
-                }
-              }
-              
-              fragment ImageViewerData on ImageViewerData {
-                type
-                imageDownloadData {
-                  ...ImageDownloadData
-                  __typename
-                }
-              }
-              
-              fragment ImageDownloadData on ImageDownloadData {
-                files {
-                  ...ImageDownloadFile
-                  __typename
-                }
-                totalCount
-                totalSize
-                viewDirection
-                gapBetweenImages
-                readType
-              }
-              
-              fragment ImageDownloadFile on ImageDownloadFile {
-                no
-                size
-                secureUrl
-                width
-                height
-              }
-
-           `,
-        };
         try {
-            const data = await this.fetchGraphQL(
-                this.url + '/graphql',
-                gql.operationName,
-                gql.query,
-                gql.variables,
+            const data = await this._fetchAPI(
+                `v1/viewer/data?series_id=${chapter.manga.id}&product_id=${chapter.id}`,
             );
-            return data.viewerInfo.viewerData.imageDownloadData.files.map((page) => page.secureUrl);
+            return data.viewer_data.imageDownloadData.files.map((page) => page.secureUrl);
         } catch (error) {
             throw new Error('Chapter is protected ' + error);
         }

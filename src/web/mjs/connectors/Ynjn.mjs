@@ -1,6 +1,12 @@
 import Manga from '../engine/Manga.mjs';
 import Connector from '../engine/Connector.mjs';
 
+/*
+ * ヤンジャン！ (ynjn.jp), as the YnJn extension of Keiyoushi reads it (src/ja/ynjn of keiyoushi/extensions-source,
+ * 2026-12): everything comes from webapi.ynjn.jp. The list is read from the labels of the website
+ * (/title/category/LABEL, 12 titles a page), the episodes from /title/<id>/episode?isGetAll=true and the pages from
+ * /viewer; every image is cut into 4 x 4 blocks that are mirrored on the diagonal.
+ */
 export default class YnJn extends Connector {
     constructor() {
         super();
@@ -11,52 +17,63 @@ export default class YnJn extends Connector {
         this.apiUrl = 'https://webapi.ynjn.jp';
     }
 
+    async _fetchAPI(path, params = {}) {
+        const uri = new URL(path, this.apiUrl);
+        Object.entries(params).forEach(([name, value]) => uri.searchParams.set(name, value));
+        const { data } = await this.fetchJSON(new Request(uri, this.requestOptions));
+        return data;
+    }
+
     async _getMangaFromURI(uri) {
-        const id = uri.pathname.split('/').pop();
-        const request = new Request(new URL(`book/${id}`, this.apiUrl), this.requestOptions);
-        const json = await this.fetchJSON(request);
-        const title = json.data.book.name;
-        return new Manga(this, id, title);
+        // /title/<id> or /viewer/<id>/<episode>
+        const id = uri.pathname.split('/')[2];
+        const { book } = await this._fetchAPI(`/book/${id}`);
+        return new Manga(this, id, book.name.trim());
     }
 
     async _getMangas() {
-        let msg =
-            'This website does not provide a manga list, please copy and paste the URL containing the chapters directly from your browser into HakuNeko.';
-        throw new Error(msg);
+        const { labels } = await this._fetchAPI('/labels');
+        const mangas = new Map();
+        for (const label of labels) {
+            for (let page = 1, run = true; run; page++) {
+                const data = await this._fetchAPI('/title/category/LABEL', {
+                    id: label.id,
+                    page,
+                    sort: 'TITLE_SORT_POPULARITY',
+                });
+                const titles = data.titles || [];
+                titles
+                    .filter((title) => !mangas.has(`${title.id}`))
+                    .forEach((title) =>
+                        mangas.set(`${title.id}`, { id: `${title.id}`, title: title.name.trim() }),
+                    );
+                run = titles.length > 0 && (page - 1) * 12 + titles.length < data.total_count;
+            }
+        }
+        return [...mangas.values()];
     }
 
     async _getChapters(manga) {
-        const chapters = [];
-        for (let page = 1, hasNext = true; hasNext; page++) {
-            const uri = new URL(`title/${manga.id}/episode?isGetAll=true`, this.apiUrl);
-            uri.searchParams.set('id', manga.id);
-            uri.searchParams.set('page', page);
-            uri.searchParams.set('is_reverse', 'false');
-            const request = new Request(uri, this.requestOptions);
-            const json = await this.fetchJSON(request);
-            json.data.episodes.forEach((episode) => {
-                chapters.push({
-                    id: episode.id,
-                    title: episode.name,
-                });
-            });
-            hasNext = json.data.has_next;
-        }
-        return chapters;
+        const { episodes } = await this._fetchAPI(`/title/${manga.id}/episode`, {
+            isGetAll: 'true',
+        });
+        // the episodes come oldest first
+        return episodes
+            .map((episode) => ({
+                id: `${episode.id}`,
+                title: episode.name.trim(),
+            }))
+            .reverse();
     }
 
     async _getPages(chapter) {
-        let pages = [];
-        const uri = new URL('/viewer', this.apiUrl);
-        uri.searchParams.set('title_id', chapter.manga.id);
-        uri.searchParams.set('episode_id', chapter.id);
-        const request = new Request(uri, this.requestOptions);
-        const json = await this.fetchJSON(request);
-
-        pages = json.data.pages
+        const { pages } = await this._fetchAPI('/viewer', {
+            titleId: chapter.manga.id,
+            episodeId: chapter.id,
+        });
+        return pages
             .filter((page) => page.manga_page)
             .map((page) => this.createConnectorURI(page.manga_page.page_image_url));
-        return pages;
     }
 
     async _handleConnectorURI(payload) {

@@ -6,6 +6,16 @@ export default class MadaraDex extends WordPressMadara {
         super.label = 'MadaraDex';
         this.tags = ['manga', 'webtoon', 'english'];
         this.url = 'https://madaradex.org';
+        // a theme of its own on top of Madara
+        this.listMode = 'archive';
+        this.mangaSubString = 'all';
+        this.queryMangas = 'article.mdxr-card h3 a';
+        this.chapterMode = 'ajax-paginated';
+        this.chapterAjaxPaginatedParam = 'mdxr_chapter_page';
+        this.queryChapters = 'li.wp-manga-chapter a';
+        this.queryChaptersTitle = '.mdxr-chapter-name';
+        // NOTE: the reader hands out the images encrypted, for a grant signed by the reader and at times a Turnstile
+        //       check (captcha), which this connector does not answer
         this.requestOptions.headers.set('x-referer', this.url);
     }
     async _handleConnectorURI(payload) {

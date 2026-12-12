@@ -1,5 +1,7 @@
 import WordPressMangastream from './templates/WordPressMangastream.mjs';
 
+// Rizz Comics (rizzfables.com), as the extension of Keiyoushi (en/rizzcomic) reads it: the list of the series on one page
+// (/series), and only the images that are children of the reader (the others are ads).
 export default class RealmScans extends WordPressMangastream {
     constructor() {
         super();
@@ -8,6 +10,7 @@ export default class RealmScans extends WordPressMangastream {
         this.tags = ['manga', 'english'];
         this.url = 'https://rizzfables.com';
         this.path = '/series/';
+        this.queryPages = 'div#readerarea > img';
         this.requestOptions.headers.set('x-referer', this.url);
     }
 

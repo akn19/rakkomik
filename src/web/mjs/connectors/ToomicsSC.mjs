@@ -15,6 +15,7 @@ export default class ToomicsSC extends Toomics {
         this.url = 'https://global.toomics.com/sc'; // URL for copy/paste detection
         this.requestOptions.headers.set('x-cookie', 'content_lang=zh_cn');
 
-        this.path = '/sc/webtoon/ranking';
+        // the lists of the website: the ranking and the new series
+        this.path = ['/sc/webtoon/ranking', '/sc/webtoon/new_comics'];
     }
 }

@@ -1,6 +1,7 @@
-import MangaHub from './MangaHub.mjs';
+import { MangaHubMirror } from './MangaFoxFun.mjs';
 
-export default class MangaKakalotFun extends MangaHub {
+// a mirror of MangaHub (see MangaFoxFun.mjs)
+export default class MangaKakalotFun extends MangaHubMirror {
     constructor() {
         super();
         super.id = 'mangakakalotfun';

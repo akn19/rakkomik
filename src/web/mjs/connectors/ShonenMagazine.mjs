@@ -1,16 +1,15 @@
-import CoreView from './templates/CoreView.mjs';
+import ShonenMagazinePocket from './ShonenMagazinePocket.mjs';
 
-export default class ShonenMagazine extends CoreView {
+/*
+ * Weekly Shonen Magazine: its series are read on Magazine Pocket (as HaruNeko and the extension of Keiyoushi,
+ * ja/magazinepocket, read them), see ShonenMagazinePocket.mjs.
+ */
+export default class ShonenMagazine extends ShonenMagazinePocket {
     constructor() {
         super();
         super.id = 'shonenmagazine';
         super.label = '週刊少年マガジ (Weekly Shonen Magazine)';
         this.tags = ['manga', 'japanese'];
-        this.url = 'https://shonenmagazine.com';
-
-        this.path = ['/series/smaga', '/series/bmaga', '/series/others'];
-        this.queryManga =
-            'article.serial-series-contents ul.serial-series-list > li.serial-series-item > a';
-        this.queryMangaTitle = 'h4.series-title';
+        this.url = 'https://pocket.shonenmagazine.com';
     }
 }

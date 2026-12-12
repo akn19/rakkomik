@@ -8,9 +8,12 @@ export default class ComicGardo extends CoreView {
         this.tags = ['manga', 'japanese'];
         this.url = 'https://comic-gardo.com';
 
-        this.path = ['/series'];
-        this.queryManga =
-            'div.series ul.series-section-list li.series-section-item a.series-section-item-link';
-        this.queryMangaTitle = 'h5.series-title';
+        // the lists of the website in its API (as the extension of Keiyoushi names them): the series, the anthologies
+        // and one-shots, and the finished series
+        this.seriesListIds = [
+            '10834108156664921090',
+            '2551460909910482483',
+            '10834108156664921091',
+        ];
     }
 }

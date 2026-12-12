@@ -1,6 +1,10 @@
 import Connector from '../../engine/Connector.mjs';
 import Manga from '../../engine/Manga.mjs';
 
+// how many chapters a request of the list of chapters takes
+const CHAPTERS_PER_PAGE = 1000;
+
+// Theme: Iken (read as the Iken multisrc of Keiyoushi reads it)
 export default class Iken extends Connector {
     constructor() {
         super();
@@ -9,106 +13,133 @@ export default class Iken extends Connector {
         this.tags = [];
         this.url = undefined;
         this.apiPath = '/api';
+        // the API of the website, when it is not on the website itself (most of the theme: `https://api.<host>/api/`)
+        this.apiURL = undefined;
+        // the list of the API also names novels as comics: the ids of the novels leave them out
+        this.hideNovelsListedAsComics = false;
+    }
 
-        this.queryPages = 'main section img[src]:not([src=""])';
+    _apiRequest(path) {
+        const base = this.apiURL || new URL(this.apiPath.replace(/\/*$/, '/'), this.url).href;
+        const request = new Request(new URL(path, base), this.requestOptions);
+        request.headers.set('x-referer', this.url + '/');
+        return request;
     }
 
     async _getMangas() {
+        const novels = this.hideNovelsListedAsComics ? await this._getNovelIds() : new Set();
         const mangaList = [];
-
         for (let page = 1, run = true; run; page++) {
-            const list = await this._getMangasFromPage(page);
-            list.length > 0 ? mangaList.push(...list) : (run = false);
+            const { posts, totalCount } = await this.fetchJSON(
+                this._apiRequest(`query?page=${page}&perPage=1000`),
+            );
+            mangaList.push(
+                ...posts
+                    .filter((manga) => !this._isNovel(manga) && !novels.has(manga.id))
+                    .map((manga) => ({ id: manga.id, title: manga.postTitle.trim() })),
+            );
+            run = posts.length > 0 && (totalCount === undefined || totalCount > page * 1000);
         }
         return mangaList;
     }
 
-    async _getMangasFromPage(page) {
-        const request = new Request(
-            new URL(`${this.apiPath}/query?page=${page}&perPage=1000`, this.url),
-            this.requestOptions,
-        );
-        const { posts } = await this.fetchJSON(request);
+    _isNovel(manga) {
+        return manga.isNovel === true || String(manga.seriesType).toLowerCase() === 'novel';
+    }
 
-        return posts.map((manga) => {
-            return {
-                id: manga.id,
-                title: manga.postTitle,
-            };
-        });
+    async _getNovelIds() {
+        const ids = new Set();
+        for (let page = 1, run = true; run; page++) {
+            const { novelPosts, novelTotalCount } = await this.fetchJSON(
+                this._apiRequest(`posts?page=${page}&perPage=100`),
+            );
+            novelPosts.forEach((novel) => ids.add(novel.id));
+            run = novelPosts.length > 0 && ids.size < novelTotalCount;
+        }
+        return ids;
     }
 
     async _getChapters(manga) {
-        const chapterList = [];
-
-        for (let page = 0, run = true; run; page++) {
-            const list = await this._getChaptersFromPage(manga.id, page);
-            list.length > 0 ? chapterList.push(...list) : (run = false);
-        }
-        return chapterList;
-    }
-
-    async _getChaptersFromPage(mangaId, page) {
-        const request = new Request(
-            new URL(
-                `${this.apiPath}/chapters?postId=${mangaId}&skip=${page * 1000}&take=1000&order=desc&userid=`,
-                this.url,
-            ),
-            this.requestOptions,
-        );
-        const { post } = await this.fetchJSON(request);
-
-        return post.chapters.map((chapter) => {
+        const chapterList = await this._getChaptersOfManga(manga.id);
+        return chapterList.map((chapter) => {
+            const locked =
+                chapter.isLocked === true ||
+                chapter.isTimeLocked === true ||
+                (chapter.chapterPurchased === false && Boolean(chapter.price));
             return {
                 id: JSON.stringify({
-                    series: chapter.mangaPost.slug,
+                    series: chapter.series,
                     chapter: chapter.slug,
                     paywalled: chapter.isLocked,
                     accessible: chapter.isAccessible,
                 }),
-                title: `Chapter ${chapter.number} ${chapter.title || ''}`.trim(),
+                title:
+                    (locked ? '🔒 ' : '') +
+                    `Chapter ${chapter.number} ${chapter.title || ''}`.trim(),
             };
         });
     }
 
+    async _getChaptersFromPage(mangaId, page) {
+        const { post } = await this.fetchJSON(
+            this._apiRequest(
+                `chapters?postId=${mangaId}&skip=${page * CHAPTERS_PER_PAGE}&take=${CHAPTERS_PER_PAGE}&order=desc&userid=`,
+            ),
+        );
+        // the chapters do not always name their series: the post of the list does
+        return post.chapters.map((chapter) => ({
+            ...chapter,
+            series: (chapter.mangaPost && chapter.mangaPost.slug) || post.slug,
+        }));
+    }
+
     async _getPages(chapter) {
         const id = JSON.parse(chapter.id);
-
-        // chapter is paywalled
-        if (id.paywalled) throw new Error('Chapter is paywalled. Please login.');
-
-        // chapter is not accessible for some reason
-        if (!id.accessible) throw new Error('The chapter is marked as not accessible.');
-
-        const request = new Request(
-            new URL(`/series/${id.series}/${id.chapter}`, this.url),
-            this.requestOptions,
+        if (id.accessible === false) {
+            throw new Error('The chapter is marked as not accessible.');
+        }
+        // the id of a chapter names it by its slug: the API wants its number
+        const chapters = await this._getChaptersOfManga(chapter.manga.id);
+        const entry = chapters.find((item) => item.slug === id.chapter);
+        if (!entry) {
+            throw new Error(`"${chapter.title}" is no longer listed on ${this.label}.`);
+        }
+        const { chapter: data } = await this.fetchJSON(
+            this._apiRequest(`chapter?chapterId=${entry.id}`),
         );
-        const script = `
-            new Promise((resolve, reject) => {
-                setTimeout(() => {
-                    try {
-                        const images = [...document.querySelectorAll('${this.queryPages}')];
-                        resolve(images.map(image => image.src));
-                    } catch (error) {
-                        reject(error);
-                    }
-                }, 1000);
-            });
-        `;
-        return await Engine.Request.fetchUI(request, script);
+        if (data.isShortLinkLocked) {
+            throw new Error('Chapter locked (short link)');
+        }
+        if (data.isLockedByCoins || (id.paywalled && !data.images.length)) {
+            throw new Error('Chapter is paywalled. Please login.');
+        }
+        if (data.isPermanentlyLocked) {
+            throw new Error('Chapter permanently locked');
+        }
+        return data.images
+            .map((image, index) => ({
+                ...image,
+                order: image.order ?? Number.MAX_SAFE_INTEGER,
+                index,
+            }))
+            .sort((a, b) => a.order - b.order || a.index - b.index)
+            .map((image) => image.url.replace(/ /g, '%20'));
+    }
+
+    async _getChaptersOfManga(mangaId) {
+        const chapterList = [];
+        for (let page = 0, run = true; run; page++) {
+            const chapters = await this._getChaptersFromPage(mangaId, page);
+            chapterList.push(...chapters);
+            run = chapters.length >= CHAPTERS_PER_PAGE;
+        }
+        return chapterList;
     }
 
     async _getMangaFromURI(uri) {
+        // `/series/<slug>`
         const slug = uri.pathname.split('/')[2];
-        const request = new Request(
-            new URL(`${this.apiPath}/post?postSlug=${slug}`, this.url),
-            this.requestOptions,
-        );
-        const { post } = await this.fetchJSON(request);
-        return new Manga({
-            id: post.id,
-            title: post.postTitle,
-        });
+        const { post } = await this.fetchJSON(this._apiRequest(`post?postSlug=${slug}`));
+        return new Manga(this, post.id, post.postTitle.trim());
     }
 }

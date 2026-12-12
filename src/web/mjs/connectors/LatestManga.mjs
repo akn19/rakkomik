@@ -6,6 +6,7 @@ export default class LatestManga extends WordPressMadara {
         super.id = 'topmanhuanet';
         super.label = 'LatestManga';
         this.tags = ['webtoon', 'english'];
-        this.url = 'https://latestmanga.net';
+        this.url = 'https://topmanhua.net';
+        this.chapterMode = 'ajax';
     }
 }

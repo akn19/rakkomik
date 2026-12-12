@@ -6,6 +6,6 @@ export default class ArazNovel extends WordPressMadaraNovel {
         super.id = 'araznovel';
         super.label = 'ArazNovel';
         this.tags = ['webtoon', 'novel', 'turkish'];
-        this.url = 'https://araznovel.com';
+        this.url = 'https://manga.araznovel.com';
     }
 }

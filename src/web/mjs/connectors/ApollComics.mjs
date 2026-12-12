@@ -6,6 +6,6 @@ export default class ApollComics extends WordPressMadara {
         super.id = 'apollcomics';
         super.label = 'Apoll Comics';
         this.tags = ['webtoon', 'spanish'];
-        this.url = 'https://apollcomics.xyz';
+        this.url = 'https://apollcomics.es';
     }
 }

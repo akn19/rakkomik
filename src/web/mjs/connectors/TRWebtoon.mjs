@@ -7,23 +7,29 @@ export default class TRWebtoon extends Connector {
         super.id = 'trwebtoon';
         super.label = 'TR Webtoon';
         this.tags = ['webtoon', 'turkish'];
-        this.url = 'https://trwebtoon.com';
+        this.url = 'https://trmanga.com';
         this.links = {
-            login: 'https://trwebtoon.com/panel/giris',
+            login: 'https://trmanga.com/panel/giris',
         };
     }
 
     async _getMangaFromURI(uri) {
         const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div#movie-card h2.movie__title');
+        const data = await this.fetchDOM(request, 'div#movie-card .movie__title');
         return new Manga(this, uri.pathname, data[0].textContent.trim());
     }
 
     async _getMangas() {
-        let mangaList = [];
+        const mangaList = [];
         for (let page = 1, run = true; run; page++) {
             const mangas = await this._getMangasFromPage(page);
-            mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
+            // a page after the last one may repeat the last page instead of being empty
+            const last = mangaList[mangaList.length - 1];
+            if (mangas.length > 0 && (!last || last.id !== mangas[mangas.length - 1].id)) {
+                mangaList.push(...mangas);
+            } else {
+                run = false;
+            }
         }
         return mangaList;
     }
@@ -36,6 +42,8 @@ export default class TRWebtoon extends Connector {
             'div.page-content div.card div.card-body div.table-responsive a.text-hover-primary',
         );
         return data.map((element) => {
+            // the link also holds badges and notes besides the title
+            element.querySelectorAll('span, div').forEach((bloat) => bloat.remove());
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, this.url),
                 title: element.text.trim(),
@@ -50,7 +58,11 @@ export default class TRWebtoon extends Connector {
         return data.map((element) => {
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.textContent.replace(/\s{2,}/g, ' ').trim(),
+                // the text from ".Bölüm" on is not part of the name (HaruNeko cuts it off as well)
+                title: element.textContent
+                    .replace(/\s{2,}/g, ' ')
+                    .split('.Bölüm')[0]
+                    .trim(),
             };
         });
     }
@@ -59,6 +71,8 @@ export default class TRWebtoon extends Connector {
         const uri = new URL(chapter.id, this.url);
         const request = new Request(uri, this.requestOptions);
         const data = await this.fetchDOM(request, 'div#images source');
-        return data.map((image) => this.getAbsolutePath(image.dataset.src, request.url));
+        return data.map((image) =>
+            this.getAbsolutePath(image.dataset.src || image.getAttribute('src'), request.url),
+        );
     }
 }

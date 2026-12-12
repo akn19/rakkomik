@@ -1,26 +1,22 @@
-import FoolSlide from './templates/FoolSlide.mjs';
+import PizzaReader from './templates/PizzaReader.mjs';
 
-export default class HastaTeamDDT extends FoolSlide {
+// The reader moved from FoOlSlide to PizzaReader (as HaruNeko reads it)
+export default class HastaTeamDDT extends PizzaReader {
     constructor() {
         super();
         super.id = 'hastateamddt';
         super.label = 'Hasta Team DDT';
         this.tags = ['manga', 'high-quality', 'italian', 'scanlation'];
-        this.url = 'https://ddt.hastareader.com';
-
-        this.path = '/slide/directory/';
-
-        this.queryChapters = 'div.chapters div.list div.title a';
-        this.language = 'italian';
+        this.url = 'https://ddt.hastateam.com';
     }
 
     async _getPages(chapter) {
-        let referer = new URL(chapter.id, this.url).href;
-        let imageLinks = await super._getPages(chapter);
-        return imageLinks.map((link) =>
+        const pages = await super._getPages(chapter);
+        // the reader may name its images with http, which it only answers with https
+        return pages.map((link) =>
             this.createConnectorURI({
-                url: link,
-                referer: referer,
+                url: link.replace(/^http:/, 'https:'),
+                referer: this.url + '/',
             }),
         );
     }

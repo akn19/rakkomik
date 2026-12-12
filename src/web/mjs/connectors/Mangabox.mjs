@@ -1,6 +1,23 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * Mangabox (www.mangabox.me), as the MangaBoxMe extension of Keiyoushi reads it (src/ja/mangaboxme of
+ * keiyoushi/extensions-source, 2026-12): the website is a reader on the "honshi" API. The GraphQL query that the
+ * search of the website runs on lists every manga, the episodes come from a JSON-RPC call, and the images of an episode
+ * are fetched through /api/honshi/image and XOR-ed with the one byte `mask`. The ids stay those of the old website: the
+ * manga is its number, the chapter the path /reader/<manga>/episodes/<episode>/.
+ */
+
+const API = 'https://www.mangabox.me/api/honshi';
+
+const MANGAS_QUERY = `query Search {
+  honshiMangas {
+    mangaID
+    title
+  }
+}`;
+
 export default class Mangabox extends Connector {
     constructor() {
         super();
@@ -9,86 +26,95 @@ export default class Mangabox extends Connector {
         this.tags = ['manga', 'japanese'];
         this.url = 'https://www.mangabox.me';
         this.requestOptions.headers.set('X-Requested-With', 'XMLHttpRequest');
+        this.requestOptions.headers.set('x-referer', this.url + '/reader/');
     }
 
-    async _getMangaFromURI(uri) {
-        const request = new Request(uri, this.requestOptions);
-        const id = uri.pathname + uri.search;
-        const title = await this.fetchDOM(request, 'h1.episodes_title');
-        return new Manga(this, id, title[0].textContent.trim());
+    // `/reader/<manga>/...`: the number of the manga
+    _mangaIdOf(path) {
+        const match = String(path).match(/\/reader\/(\d+)/);
+        return match ? match[1] : String(path).replace(/\D/g, '');
     }
 
-    async _getMangas() {
-        let mangaList = [];
-        let nextLink = this.url + '/api/reader/episodes';
-        for (let run = true; run;) {
-            const data = await this._getMangasFromPage(nextLink);
-            nextLink = data.nextLink;
-            mangaList.push(...data.mangas);
-            if (!nextLink) {
-                run = false;
-            }
-        }
-        return mangaList;
-    }
-
-    async _getMangasFromPage(nextLink) {
-        const uri = new URL(nextLink);
-        const request = new Request(uri, this.requestOptions);
-        const res = await fetch(request);
-        const data = await res.json();
-        const links = this._parseLinkHeader(res.headers.get('Link') || '');
-        var result = {
-            mangas: data.map((item) => {
-                return {
-                    id: item.manga.id,
-                    title: item.manga.title,
-                };
+    async _getEpisodes(mangaId) {
+        const request = new Request(API + '/jsonrpc', {
+            ...this.requestOptions,
+            method: 'POST',
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                method: 'get_all_episodes_by_manga_id',
+                params: { mangaId: String(mangaId), withTags: 1 },
             }),
-        };
-        links.forEach((link) => {
-            if (link.rel !== 'next') return;
-            result.nextLink = link.url;
         });
+        request.headers.set('content-type', 'application/json');
+        const { result } = await this.fetchJSON(request);
         return result;
     }
 
+    async _getMangaFromURI(uri) {
+        const id = this._mangaIdOf(uri.pathname);
+        const { title } = await this._getEpisodes(id);
+        return new Manga(this, id, title.trim());
+    }
+
+    async _getMangas() {
+        const { honshiMangas } = await this.fetchGraphQL(API + '/graphql', 'Search', MANGAS_QUERY);
+        return honshiMangas.map((manga) => ({
+            id: String(manga.mangaID),
+            title: manga.title.trim(),
+        }));
+    }
+
     async _getChapters(manga) {
-        const uri = new URL(`/reader/${manga.id}/episodes/`, this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'ul.episodes_list li.episodes_item a');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.querySelector('span.episodes_strong_text').textContent.trim(),
-            };
-        });
+        const mangaId = this._mangaIdOf(manga.id);
+        const { episodes } = await this._getEpisodes(mangaId);
+        const now = Date.now() / 1000;
+        return (
+            episodes
+                // episodes that are announced but not out yet
+                .filter((episode) => !episode.downloadableDate || episode.downloadableDate <= now)
+                .map((episode) => ({
+                    id: `/reader/${mangaId}/episodes/${episode.id || episode.episodeId}/`,
+                    title:
+                        episode.displayVolume ||
+                        `第${String(episode.volume).replace(/\.0$/, '')}話`,
+                }))
+                .reverse()
+        );
     }
 
     async _getPages(chapter) {
-        const uri = new URL(chapter.id, this.url);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'ul.slides li source');
-        return data.map((image) => this.getAbsolutePath(image, request.url));
+        const episodeId = chapter.id.match(/\/episodes\/(\d+)/)[1];
+        const uri = new URL(`${API}/episode/${episodeId}/images`);
+        const response = await fetch(new Request(uri, this.requestOptions));
+        // an episode that is neither free nor rented answers 404
+        if (response.status === 404) {
+            throw new Error(
+                `The chapter '${chapter.title}' must be rented or bought: log in on the website to read it!`,
+            );
+        }
+        if (!response.ok) {
+            throw new Error(
+                `Failed to receive content from "${uri.href}" (status: ${response.status}) - ${response.statusText}`,
+            );
+        }
+        const { imageUrls, mask } = await response.json();
+        return (imageUrls || []).map((url) => {
+            const image = new URL(API + '/image');
+            image.searchParams.set('d', url);
+            return this.createConnectorURI({ url: image.href, mask });
+        });
     }
 
-    _parseLinkHeader(value) {
-        var values = value.split(/\s*,\s*/);
-        return values.map((val) =>
-            val.split(/\s*;\s*/).reduce((result, v) => {
-                var keyAndValue;
-                if (v[0] === '<' && v[v.length - 1] === '>') {
-                    if (!result.url) {
-                        result.url = v.slice(1, -1);
-                    }
-                } else {
-                    keyAndValue = v.split('=');
-                    if (keyAndValue[1] && !result[keyAndValue[0]]) {
-                        result[keyAndValue[0]] = keyAndValue[1].slice(1, -1);
-                    }
-                }
-                return result;
-            }, {}),
-        );
+    async _handleConnectorURI(payload) {
+        const response = await fetch(new Request(payload.url, this.requestOptions));
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (payload.mask) {
+            for (let index = 0; index < bytes.length; index++) {
+                bytes[index] ^= payload.mask;
+            }
+        }
+        const data = { mimeType: response.headers.get('content-type'), data: bytes };
+        this._applyRealMime(data);
+        return data;
     }
 }

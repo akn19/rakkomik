@@ -7,5 +7,6 @@ export default class ManhwaTop extends WordPressMadara {
         super.label = 'MANHWATOP';
         this.tags = ['manga', 'webtoon', 'english'];
         this.url = 'https://manhwatop.com';
+        this.chapterMode = 'ajax';
     }
 }

@@ -80,10 +80,12 @@ export default class MangaDex extends Connector {
     }
 
     async _getChapters(manga) {
-        let chapterList = [];
-        for (let page = 0, run = true; run; page++) {
-            let chapters = await this._getChaptersFromPage(manga, page);
-            chapters.length > 0 ? chapterList.push(...chapters) : (run = false);
+        const chapterList = [];
+        // a page may lose all of its chapters to the licensed groups: the total of the API tells whether more follow
+        for (let page = 0, more = true; more; page++) {
+            const result = await this._getChaptersFromPage(manga, page);
+            chapterList.push(...result.chapters);
+            more = result.more;
         }
         return chapterList.reverse();
     }
@@ -100,10 +102,14 @@ export default class MangaDex extends Connector {
         uri.searchParams.set('manga', manga.id);
         // a chapter that is only a link to another website (MangaPlus, ...) has no pages on MangaDex
         uri.searchParams.set('includeExternalUrl', 0);
+        // nor do the chapters that are published later, or were taken down (Keiyoushi asks the same)
+        uri.searchParams.set('includeFuturePublishAt', 0);
+        uri.searchParams.set('includeUnavailable', 0);
         const request = new Request(uri, this.requestOptions);
-        const { data } = await this.fetchJSON(request, 3);
+        const { data, total } = await this.fetchJSON(request, 3);
         const groupMap = await this._getScanlationGroups(data);
-        return !data
+        const more = !!data && data.length > 0 && 100 * page + data.length < (total || 0);
+        const chapters = !data
             ? []
             : data
                   .map((result) => {
@@ -142,6 +148,7 @@ export default class MangaDex extends Connector {
                       }
                   })
                   .filter((chapter) => chapter);
+        return { chapters, more };
     }
 
     async _getPages(chapter) {

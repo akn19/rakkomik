@@ -7,5 +7,6 @@ export default class MiniTwoScan extends WordPressMadara {
         super.label = 'MiniTwo Scan';
         this.tags = ['manga', 'webtoon', 'portuguese', 'scanlation'];
         this.url = 'https://minitwoscan.com';
+        this.chapterMode = 'admin-ajax';
     }
 }

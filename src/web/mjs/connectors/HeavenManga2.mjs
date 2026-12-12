@@ -1,6 +1,7 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+// HeavenManga, as the HeavenManga extension of Keiyoushi reads it
 export default class HeavenManga2 extends Connector {
     constructor() {
         super();
@@ -27,50 +28,75 @@ export default class HeavenManga2 extends Connector {
 
     async _getMangas() {
         let mangaList = [];
-        let request = new Request(new URL('/top', this.url), this.requestOptions);
-        let data = await this.fetchDOM(
-            request,
-            'div.page-content-listing ul.pagination li:nth-last-of-type(2) a',
-        );
-        let pageCount = parseInt(data[0].href.match(/page=(\d+)/)[1]);
-        for (let page = 1; page <= pageCount; page++) {
-            let mangas = await this._getMangasFromPage(page);
+        for (let page = 1, run = true; run; page++) {
+            let uri = new URL('/top', this.url);
+            uri.searchParams.set('orderby', 'views');
+            uri.searchParams.set('pages', page);
+            let dom = await this.fetchDOM(new Request(uri, this.requestOptions));
+            let mangas = [...dom.querySelectorAll('div.page-item-detail')]
+                .filter((element) => element.querySelector('a'))
+                .map((element) => {
+                    let link = element.querySelector('a');
+                    let name = element.querySelector('div.manga-name') || link;
+                    return {
+                        id: this.getRootRelativeOrAbsoluteLink(link, this.url),
+                        title: name.textContent.trim(),
+                    };
+                });
             mangaList.push(...mangas);
+            run = mangas.length > 0 && !!dom.querySelector('ul.pagination a[rel="next"]');
         }
         return mangaList;
     }
 
-    async _getMangasFromPage(page) {
-        let request = new Request(new URL('/top?page=' + page, this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.page-item-detail div.photo a.thumbnail');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.querySelector('source').getAttribute('alt').trim(),
-            };
-        });
-    }
-
+    // the manga page answers the list of its chapters as JSON to the request of its data table
     async _getChapters(manga) {
-        let request = new Request(new URL(manga.id, this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'table.table tr td h4.title a');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.text.replace(/^[Ll]eer\s*/, '').trim(),
-                language: '',
-            };
-        });
+        let uri = new URL(manga.id, this.url);
+        uri.searchParams.set('columns[0][data]', 'number');
+        uri.searchParams.set('columns[0][orderable]', 'true');
+        uri.searchParams.set('columns[1][data]', 'created_at');
+        uri.searchParams.set('columns[1][searchable]', 'true');
+        uri.searchParams.set('order[0][column]', '1');
+        uri.searchParams.set('order[0][dir]', 'desc');
+        uri.searchParams.set('start', '0');
+        uri.searchParams.set('length', '10000');
+        let request = new Request(uri, this.requestOptions);
+        request.headers.set('X-Requested-With', 'XMLHttpRequest');
+        let { data } = await this.fetchJSON(request);
+        let base = manga.id.replace(/\/+$/, '');
+        // the order of the website is a mess, the number at the start of the slug is the one of the chapter
+        let number = (slug) => parseFloat((String(slug).match(/^\d+(?:\.\d+)?/) || ['0'])[0]);
+        return data
+            .slice()
+            .sort((self, other) => number(other.slug) - number(self.slug))
+            .map((chapter) => {
+                return {
+                    // the address of the chapter, with the identifier of its reader after the hash
+                    id: `${base}/${chapter.slug}#${chapter.id}`,
+                    title: 'Capítulo ' + chapter.slug,
+                    language: '',
+                };
+            });
     }
 
     async _getPages(chapter) {
-        let request = new Request(new URL(chapter.id, this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.post-content a#leer');
-        let uri = this.getAbsolutePath(data[0], request.url);
-        data = await this.fetchRegex(
-            new Request(uri, this.requestOptions),
-            /['"]imgURL['"]\s*:\s*['"]\s*([^'"]+?)\s*['"]/g,
-        );
-        return data.map((image) => this.getAbsolutePath(image, request.url));
+        let reader = chapter.id.split('#')[1];
+        if (!reader) {
+            throw new Error(
+                'The chapter has no identifier of its reader, update the list of chapters!',
+            );
+        }
+        let request = new Request(new URL('/manga/ver/' + reader, this.url), this.requestOptions);
+        let scripts = await this.fetchDOM(request, 'script');
+        let script = scripts
+            .map((element) => element.textContent)
+            .find((text) => /pUrl/.test(text));
+        let match = (script || '').match(/pUrl\s*=\s*(\[[\s\S]*?\])\s*;/);
+        if (!match) {
+            throw new Error('The list of pages was not found!');
+        }
+        // the list is a script literal that may end its entries with a comma
+        let pages = JSON.parse(match[1].replace(/,\s*(\}|\])/g, '$1'));
+        return pages.map((page) => this.getAbsolutePath(page.imgURL.trim(), request.url));
     }
 }

@@ -7,6 +7,8 @@ export default class MangaToonTH extends MangaToon {
         super.label = 'MangaToon (French)';
         this.tags = ['webtoon', 'french'];
         this.url = 'https://mangatoon.mobi/fr';
-        this.path = '/fr/genre/comic?page=';
+        // the French lists moved to their own host (the old address redirects to its first page, without the number)
+        this.listURL = 'https://fr.mangatoon.mobi';
+        this.path = '/genre/comic?page=';
     }
 }

@@ -7,19 +7,19 @@ export default class TCBScans extends Connector {
         super.id = 'tcbscans';
         super.label = 'TCB Scans';
         this.tags = ['manga', 'english', 'scanlation'];
-        this.url = 'https://tcbscans.me';
+        this.url = 'https://tcbonepiecechapters.com';
     }
 
     async _getMangaFromURI(uri) {
         const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.px-4.py-6 > h1');
+        const data = await this.fetchDOM(request, 'div.order-1 h1, div.px-4.py-6 > h1');
         return new Manga(this, uri.pathname, data[0].textContent.trim());
     }
 
     async _getMangas() {
         const uri = new URL('/projects', this.url);
         const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.justify-between > div.flex.flex-col > a');
+        const data = await this.fetchDOM(request, 'div.bg-card a[href].text-white');
         return data.map((element) => {
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, this.url),
@@ -31,14 +31,21 @@ export default class TCBScans extends Connector {
     async _getChapters(manga) {
         const uri = new URL(manga.id, this.url);
         const request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.col-span-2 > a.block.border.border-border');
+        const data = await this.fetchDOM(request, 'div.grid a[href]');
         return data.map((element) => {
+            // "<manga> Chapter 1100" and the name of the chapter below it
+            const heading = [...element.querySelectorAll('div.font-bold:not(.flex)')]
+                .map((node) => node.textContent.trim())
+                .join(' ');
+            const description = element.querySelector('.text-gray-500');
+            const number = heading.match(/\d+.?\d+$/);
+            let title = number ? 'Chapter ' + number[0] : heading;
+            if (description && description.textContent.trim()) {
+                title += ': ' + description.textContent.trim();
+            }
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element
-                    .querySelector('div.text-lg')
-                    .textContent.trim()
-                    .split(manga.title + ' ')[1],
+                title: title.trim(),
                 language: '',
             };
         });
@@ -46,30 +53,12 @@ export default class TCBScans extends Connector {
 
     async _getPages(chapter) {
         const uri = new URL(chapter.id, this.url);
-        const chapterRequest = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(chapterRequest, 'picture > source');
-
-        const promises = [];
-        for (const image of data) {
-            const promise = new Promise((resolve, reject) => {
-                const pageUrl = this.getAbsolutePath(image, chapterRequest.url);
-                const request = new Request(pageUrl, {
-                    method: 'HEAD',
-                });
-                try {
-                    fetch(request).then((response) =>
-                        response.status == 200 ? resolve(pageUrl) : reject(),
-                    );
-                } catch (error) {
-                    reject();
-                }
-            });
-            promises.push(promise);
-        }
-
-        const results = await Promise.allSettled(promises);
-        return results
-            .filter((promise) => /fulfilled/i.test(promise.status))
-            .map((promise) => promise.value);
+        const request = new Request(uri, this.requestOptions);
+        // a <source> of the website itself names a srcset, the images are the former <img> with a src
+        const data = await this.fetchDOM(
+            request,
+            'picture source[src], .image-container source[src]',
+        );
+        return data.map((element) => this.getAbsolutePath(element, request.url));
     }
 }

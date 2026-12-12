@@ -6,6 +6,8 @@ export default class ToonGod extends WordPressMadara {
         super.id = 'toongod';
         super.label = 'ToonGod';
         this.tags = ['webtoon', 'hentai', 'english'];
-        this.url = 'https://www.toongod.com';
+        this.url = 'https://www.toongod.org';
+        this.listMode = 'archive';
+        this.mangaSubString = 'webtoons';
     }
 }

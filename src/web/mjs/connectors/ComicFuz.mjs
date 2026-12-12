@@ -38,38 +38,54 @@ export default class ComicFuz extends Connector {
 
     async _getChapters(manga) {
         const data = await this._fetchMangaDetail(manga.id);
-        const chapters = [];
-        data.chapters.forEach((chapterGroup) => {
-            chapters.push(...chapterGroup.chapters);
-        });
-        return chapters;
+        // chapters that cost points are left out, as both upstreams do by default (Keiyoushi: hide_locked)
+        return (data.chapters || [])
+            .flatMap((group) => group.chapters || [])
+            .filter((chapter) => !(chapter.points && chapter.points.amount > 0))
+            .map((chapter) => ({
+                id: chapter.id,
+                title: [chapter.title, chapter.subTitle].filter(Boolean).join(' ').trim(),
+            }));
     }
 
     async _getPages(chapter) {
-        const uri = new URL('v1/manga_viewer', this.apiUrl);
-        const requestType = 'ComicFuz.MangaViewerRequest';
-        const responseType = 'ComicFuz.MangaViewerResponse';
+        // the viewer of the website (Keiyoushi and HaruNeko: web_manga_viewer_2), manga_viewer is gone
+        const uri = new URL('v1/web_manga_viewer_2', this.apiUrl);
+        const requestType = 'ComicFuz.WebMangaViewerRequest';
         const payload = {
             deviceInfo: {
                 deviceType: 2,
             },
-            chapterId: chapter.id,
             useTicket: false,
             consumePoint: {
                 event: 0,
                 paid: 0,
             },
+            chapterId: chapter.id,
         };
         const request = await this._createPROTORequest(uri, requestType, payload);
-        let data;
-        try {
-            data = await this.fetchPROTO(request, this.protoTypes, responseType);
-        } catch (error) {
+        const response = await fetch(request);
+        // a locked chapter answers 401 or 402
+        if (response.status === 401 || response.status === 402) {
             throw new Error(`The chapter '${chapter.title}' is neither public, nor purchased!`);
         }
-        return data.pages
-            .filter((page) => page.image && page.image.imageUrl)
-            .map((page) => this.createConnectorURI(page.image));
+        if (!response.ok) {
+            throw new Error(
+                `Failed to receive content from "${uri.href}" (status: ${response.status}) - ${response.statusText}`,
+            );
+        }
+        const root = await (await loadProtobuf()).load(this.protoTypes);
+        const responseType = root.lookupType('ComicFuz.WebMangaViewerResponse');
+        const data = responseType.toObject(
+            responseType.decode(new Uint8Array(await response.arrayBuffer())),
+        );
+        const pages = ((data.viewerData && data.viewerData.pages) || []).filter(
+            (page) => page.image && page.image.imageUrl && !page.image.isExtraPage,
+        );
+        if (!pages.length) {
+            throw new Error(`The chapter '${chapter.title}' is neither public, nor purchased!`);
+        }
+        return pages.map((page) => this.createConnectorURI(page.image));
     }
 
     async _handleConnectorURI(payload) {

@@ -24,6 +24,17 @@ export default class ToomicsKO extends Toomics {
         this.queryChapterFilterInclude = 'div.ep__caption';
         this.queryChapterFilterExclude = 'span.ep__bill i.sp-icon2__b-coin';
         this.queryPages = 'div.viewer__img source';
+        // the Korean website is not in the upstreams: its series are asked for as before, without '/search/Y'
+        this.mangaPathSuffix = '';
+    }
+
+    async _initializeConnector() {
+        // the display for adults, as before (the global websites answer the age check when a chapter asks for it)
+        const request = new Request(
+            new URL('/index/set_display/?display=A', this.url).href,
+            this.requestOptions,
+        );
+        return Engine.Request.fetchUI(request, '');
     }
 
     async _getMangas() {
@@ -31,7 +42,11 @@ export default class ToomicsKO extends Toomics {
         for (let path of this.path) {
             for (let page = 1, run = true; run; page++) {
                 let mangas = await this._getMangasFromPage(path, page);
-                mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
+                if (mangas.length > 0) {
+                    mangaList.push(...mangas);
+                } else {
+                    run = false;
+                }
             }
         }
         // the popular list contains many duplicates (not detectable by ID) which needs to be removed

@@ -7,5 +7,6 @@ export default class ArthurScan extends WordPressMadara {
         super.label = 'Arthur Scan';
         this.tags = ['manga', 'webtoon', 'portuguese'];
         this.url = 'https://arthurscan.xyz';
+        this.chapterMode = 'ajax';
     }
 }

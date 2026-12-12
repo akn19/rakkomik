@@ -6,6 +6,7 @@ export default class MangaReadCO extends WordPressMadara {
         super.id = 'mangareadco';
         super.label = 'Manga Read';
         this.tags = ['manga', 'webtoon', 'english'];
-        this.url = 'https://mangaread.co';
+        this.url = 'https://www.mangaread.org';
+        this.chapterMode = 'ajax';
     }
 }

@@ -1,90 +1,86 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+// Olympus Scanlation, as the Olympus Scanlation extension of Keiyoushi reads it
 export default class OlympusScanlation extends Connector {
     constructor() {
         super();
         super.id = 'olympusscanlation';
         super.label = 'Olympus Scanlation';
         this.tags = ['webtoon', 'spanish'];
-        this.url = 'https://olympusbiblioteca.com';
-        this.apiUrl = 'https://dashboard.olympusbiblioteca.com';
+        this.url = 'https://olympusxyz.com';
+        // the domain changes often, the page at pages.dev names the current one (og:url)
+        this.hub = {
+            url: 'https://olympus.pages.dev',
+            domains: /^https:\/\/(?:www\.)?olympus[a-z0-9-]*\.[a-z]+$/,
+        };
     }
 
+    // the address of a series names its type and its slug: /series/comic-<slug>
     async _getMangaFromURI(uri) {
-        const jsonObject = await this.getNuxt(uri);
-        const objkey = new URL(uri).pathname;
-        const slug = jsonObject.data[objkey].data.slug;
-        const mangatype = jsonObject.data[objkey].data.type;
-        const title = jsonObject.data[objkey].data.name.trim();
-        const id = JSON.stringify({ slug: slug, type: mangatype });
-        return new Manga(this, id, title);
-    }
-
-    async _getMangas() {
-        let mangaList = [];
-        for (let page = 1, run = true; run; page++) {
-            const mangas = await this._getMangasFromPage(page);
-            mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
+        let segment = uri.pathname.split('/')[2] || '';
+        let type = segment.split('-')[0];
+        let slug = segment.slice(type.length + 1);
+        if (!slug) {
+            throw new Error(`The link "${uri.href}" leads to no series!`);
         }
-        return mangaList;
+        let request = new Request(
+            new URL(`/api/series/${slug}?type=${type}`, this.url),
+            this.requestOptions,
+        );
+        let { data } = await this.fetchJSON(request);
+        let id = JSON.stringify({ slug: data.slug, type: data.type || type });
+        return new Manga(this, id, data.name.trim());
     }
 
-    async _getMangasFromPage(page) {
-        const uri = new URL(`/api/series?page=${page}&direction=asc&type=comic`, this.apiUrl);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchJSON(request);
-        return data.data.series.data.map((element) => {
-            return {
-                id: JSON.stringify({ slug: element.slug, type: element.type }),
-                title: element.name.trim(),
-            };
-        });
+    // all series in one answer, the novels are left out
+    async _getMangas() {
+        let request = new Request(new URL('/api/series/list', this.url), this.requestOptions);
+        let { data } = await this.fetchJSON(request);
+        return data
+            .filter((series) => series.type === 'comic')
+            .map((series) => {
+                return {
+                    id: JSON.stringify({ slug: series.slug, type: series.type }),
+                    title: series.name.trim(),
+                };
+            });
     }
 
     async _getChapters(manga) {
         let chapterList = [];
         for (let page = 1, run = true; run; page++) {
-            const chapters = await this._getChaptersFromPage(manga, page);
-            chapters.length > 0 ? chapterList.push(...chapters) : (run = false);
+            let { chapters, total } = await this._getChaptersFromPage(manga, page);
+            chapterList.push(...chapters);
+            run = chapters.length > 0 && total > chapterList.length;
         }
         return chapterList;
     }
 
     async _getChaptersFromPage(manga, page) {
-        const mangaData = JSON.parse(manga.id);
-        const uri = new URL(
-            `/api/series/${mangaData.slug}/chapters?page=${page}&direction=desc&type=${mangaData.type}`,
-            this.apiUrl,
-        );
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchJSON(request);
-        return data.data.map((element) => {
-            return {
-                id: element.id,
-                title: element.name.trim(),
-            };
-        });
+        let { slug, type } = JSON.parse(manga.id);
+        let uri = new URL(`/api/series/${slug}/chapters`, this.url);
+        uri.searchParams.set('page', page);
+        uri.searchParams.set('direction', 'desc');
+        uri.searchParams.set('type', type || 'comic');
+        let data = await this.fetchJSON(new Request(uri, this.requestOptions));
+        return {
+            chapters: data.data.map((chapter) => {
+                return {
+                    id: chapter.id,
+                    title: ('Capitulo ' + chapter.name).trim(),
+                };
+            }),
+            total: data.meta ? data.meta.total : 0,
+        };
     }
 
+    // the reader of a chapter is a plain document
     async _getPages(chapter) {
-        const mangaData = JSON.parse(chapter.manga.id);
-        const uri = new URL(
-            `/api/series/${mangaData.slug}/chapters/${chapter.id}?type=${mangaData.type}`,
-            this.apiUrl,
-        );
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchJSON(request);
-        return data.chapter.pages;
-    }
-
-    async getNuxt(uri) {
-        const request = new Request(uri, this.requestOptions);
-        const script = `
-            new Promise(resolve => {
-                resolve(__NUXT__);
-            });
-            `;
-        return await Engine.Request.fetchUI(request, script);
+        let { slug, type } = JSON.parse(chapter.manga.id);
+        let uri = new URL(`/capitulo/${chapter.id}/${type || 'comic'}-${slug}`, this.url);
+        let request = new Request(uri, this.requestOptions);
+        let data = await this.fetchDOM(request, 'main.strip div.panel > source');
+        return data.map((image) => this.getAbsolutePath(image.getAttribute('src'), request.url));
     }
 }

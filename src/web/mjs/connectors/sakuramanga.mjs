@@ -1,80 +1,66 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * Sakura Manga (mangasakura.com), as HaruNeko reads it (SakuraManga.ts; Keiyoushi has no extension for it): the list
+ * is /japanese-manga-list/?lcp_page0=<n>, a manga /p-<slug>/ with its chapters, a chapter has its images in the post.
+ */
 export default class SakuraManga extends Connector {
     constructor() {
         super();
         super.id = 'sakuramanga';
         super.label = 'Sakura Manga';
         this.tags = ['manga', 'japanese'];
-        this.url = 'https://sakuramanga.net';
-        this.list = '/japanese-manga-list';
-        this.japanese = 'japanese-manga';
-        this.english = 'truyen-tranh-tieng-anh-english-manga';
+        this.url = 'https://mangasakura.com';
+        this.requestOptions.headers.set('x-referer', this.url + '/');
     }
 
     async _getMangaFromURI(uri) {
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'head title');
-        let id = uri.pathname;
-        let title = data[0].text.substring(0, data[0].text.indexOf('- Sakura Manga')).trim();
-        return new Manga(this, id, title);
+        const request = new Request(uri, this.requestOptions);
+        const [title] = await this.fetchDOM(request, 'div#content div.archive-title');
+        return new Manga(this, uri.pathname, title.textContent.trim());
     }
 
-    async _getMangaList(callback) {
-        try {
-            let request = new Request(this.url + this.list, this.requestOptions);
-            let data = await this.fetchDOM(
-                request,
-                'ul[id*="menu-menu-sidebar-"] li[id*="menu-item-"] a',
+    async _getMangas() {
+        const mangaList = [];
+        for (let page = 1, run = true; run; page++) {
+            const uri = new URL('/japanese-manga-list/?lcp_page0=' + page, this.url);
+            const data = await this.fetchDOM(
+                new Request(uri, this.requestOptions),
+                'ul#lcp_instance_0 li a',
+                3,
             );
-            let mangaList = data.map((element) => {
-                return {
-                    id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                    title: element.text.trim(),
-                };
-            });
-            callback(null, mangaList);
-        } catch (error) {
-            console.error(error, this);
-            callback(error, undefined);
+            const mangas = data.map((element) => ({
+                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+                title: element.textContent.trim(),
+            }));
+            // a page after the last one may repeat the last one
+            const last = mangaList[mangaList.length - 1];
+            run = mangas.length > 0 && (!last || last.id !== mangas[mangas.length - 1].id);
+            if (run) {
+                mangaList.push(...mangas);
+            }
         }
+        const seen = new Set();
+        return mangaList.filter((manga) => !seen.has(manga.id) && seen.add(manga.id));
     }
 
-    async _getChapterList(manga, callback) {
-        try {
-            let request = new Request(this.url + manga.id, this.requestOptions);
-            let data = await this.fetchDOM(request, 'article[id*="post-"] header div a');
-            let chapterList = data.map((element) => {
-                return {
-                    id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                    title: element.text.substring(element.text.lastIndexOf('chap')).trim(),
-                    language: '',
-                };
-            });
-            callback(null, chapterList);
-        } catch (error) {
-            console.error(error, manga);
-            callback(error, undefined);
-        }
+    async _getChapters(manga) {
+        const request = new Request(new URL(manga.id, this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, 'div.chap-list a');
+        return data.map((element) => ({
+            id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+            title: element.textContent.trim(),
+            language: '',
+        }));
     }
 
-    async _getPageList(manga, chapter, callback) {
-        try {
-            let request = new Request(this.url + chapter.id, this.requestOptions);
-            let data = await this.fetchDOM(request, 'div.entry-content noscript');
-            let copy = [];
-            data.forEach(function (item) {
-                //create new variable to work with
-                let str = item.innerText;
-                //push only the url of "src" into the copy array
-                copy.push(str.substring(str.lastIndexOf("src='") + 5, str.lastIndexOf("g'") + 1));
-            });
-            let pageList = copy.map((element) => this.getAbsolutePath(element, request.url));
-            callback(null, pageList);
-        } catch (error) {
-            console.error(error, manga);
-            callback(error, undefined);
-        }
+    async _getPages(chapter) {
+        const request = new Request(new URL(chapter.id, this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, 'div.entry-content p source');
+        return data
+            .map((image) => image.dataset.src || image.getAttribute('src'))
+            .filter(Boolean)
+            .map((link) => this.getAbsolutePath(link, request.url));
     }
 }

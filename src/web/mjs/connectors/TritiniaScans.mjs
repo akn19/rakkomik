@@ -7,5 +7,6 @@ export default class TritiniaScans extends WordPressMadara {
         super.label = 'Tritinia Scans';
         this.tags = ['webtoon', 'high-quality', 'english', 'scanlation'];
         this.url = 'https://tritinia.org';
+        this.chapterMode = 'ajax';
     }
 }

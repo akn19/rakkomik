@@ -1,59 +1,66 @@
 import GManga from './templates/GManga.mjs';
 
+// read as the Manga Tales extension of Keiyoushi reads it
 export default class MangaTales extends GManga {
     constructor() {
         super();
         super.id = 'mangatales';
         super.label = 'MangaTales';
         this.tags = ['manga', 'webtoon', 'arabic'];
-        this.url = 'https://mangatales.com';
+        this.url = 'https://www.mangatales.com';
         this.apiurl = this.url;
+        this.mediaURL = 'https://media.mangatales.com/uploads/releases/';
+    }
+
+    async _getMangaReleases(mangaId) {
+        const request = new Request(
+            new URL(`/api/mangas/${mangaId}`, this.apiurl),
+            this.requestOptions,
+        );
+        request.headers.set('x-requested-with', 'XMLHttpRequest');
+        const data = await this._decrypted(await this.fetchJSON(request));
+        return (data.mangaReleases || []).map((release) => {
+            // the release names its team (older answers of the API only gave the id of the team)
+            const team = (release.teams || []).find((t) => t.id === release.team_id);
+            return { ...release, team: release.team_name || (team && team.name) || '' };
+        });
     }
 
     async _getChapters(manga) {
-        function getMangaSlug(/*mangaTitle*/) {
-            // NOTE: As of today, the manga slug (e.g. 'how-to-fight') can be any arbitrary string
-            return 'manga-slug'; // mangaTitle.replace(/\s+/g, '-').replace(/[^-\w]+/gi, '').toLowerCase();
-        }
-        let request = new Request(
-            new URL(`/api/mangas/${manga.id}`, this.apiurl),
-            this.requestOptions,
-        );
-        let data = await this.fetchJSON(request);
-        data = data['iv'] ? await this._haqiqa(data.data) : data;
-        data = data['isCompact'] ? this._unpack(data) : data;
-        return data.mangaReleases.map((chapter) => {
-            const team = chapter.teams.find((t) => t.id === chapter.team_id);
-            let title = 'Vol.' + chapter.volume + ' Ch.' + chapter.chapter;
-            title += chapter.title ? ' - ' + chapter.title : '';
-            title += team.name ? ' [' + team.name + ']' : '';
+        const releases = await this._getMangaReleases(manga.id);
+        return releases.map((release) => {
+            let title = 'Vol.' + release.volume + ' Ch.' + release.chapter;
+            title += release.title ? ' - ' + release.title : '';
+            title += release.team ? ' [' + release.team + ']' : '';
             return {
-                id: [manga.id, getMangaSlug(manga.title), chapter.chapter, team.name].join('/'),
+                // the address of the chapter on the reader of the website (any slug of the manga leads to it)
+                id: [manga.id, 'manga-slug', release.chapter, release.team].join('/'),
                 title: title,
                 language: '',
             };
         });
     }
+
     async _getPages(chapter) {
-        let request = new Request(new URL('/mangas/' + chapter.id, this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'script[data-component-name="HomeApp"]');
-        data = JSON.parse(data[0].textContent);
-        let url =
-            (data.globals.wla.configs.http_media_server || data.globals.wla.configs.media_server) +
-            '/uploads/releases/';
-        data = data.readerDataAction.readerData.release;
-        let images = [];
-        if (data.hq_pages && data.hq_pages.length > 0) {
-            images = data.hq_pages.split('\r\n');
-        } else if (data.mq_pages && data.mq_pages.length > 0) {
-            images = data.mq_pages.split('\r\n');
-        } else if (data.lq_pages && data.lq_pages.length > 0) {
-            images = data.lq_pages.split('\r\n');
+        // the API names a chapter by the id of its release: the one of the chapter number and the team of the chapter
+        const [mangaId, , number, ...team] = chapter.id.split('/');
+        const releases = await this._getMangaReleases(mangaId);
+        const release =
+            releases.find(
+                (entry) => String(entry.chapter) === number && entry.team === team.join('/'),
+            ) || releases.find((entry) => String(entry.chapter) === number);
+        if (!release) {
+            throw new Error(`"${chapter.title}" is no longer listed on ${this.label}.`);
         }
-        return images.map((image) => {
-            let uri = new URL(url, request.url);
-            uri.pathname += image;
-            return this.createConnectorURI(uri.href);
-        });
+        const request = new Request(
+            new URL(`/api/releases/${release.id}`, this.apiurl),
+            this.requestOptions,
+        );
+        request.headers.set('x-requested-with', 'XMLHttpRequest');
+        const data = await this._decrypted(await this.fetchJSON(request));
+        return (data.hq_pages || data.mq_pages || data.lq_pages || '')
+            .split('\r\n')
+            .filter((image) => image.trim())
+            .map((image) => this.createConnectorURI(new URL(image, this.mediaURL).href));
     }
 }

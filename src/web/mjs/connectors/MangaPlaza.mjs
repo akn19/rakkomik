@@ -1,6 +1,11 @@
 import SpeedBinb from './templates/SpeedBinb.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
+/*
+ * MangaPlaza: the list from the results of the search, the chapters from the API of a title, and the pages from the API of
+ * its SpeedBinb reader (as the extension of Keiyoushi, en/mangaplaza).
+ */
 export default class MangaPlaza extends SpeedBinb {
     constructor() {
         super();
@@ -14,97 +19,124 @@ export default class MangaPlaza extends SpeedBinb {
         };
         this.apiURL = new URL('/api/', this.url);
         this.requestOptions.headers.set('x-cookie', 'mp_over18_agreement=ON');
-        this.pageNoSelector = '.pages>:nth-last-child(2)>a';
     }
 
     async _getMangaFromURI(uri) {
-        const results = await this.fetchDOM(new Request(uri, this.requestOptions), '#_title_nm');
+        const results = await this.fetchDOM(
+            new Request(uri, this.requestOptions),
+            '#_title_nm, .detailBlock h1',
+        );
         const id = uri.pathname.split('/')[2];
-        const title = results[0].innerText.replace(/^<.*>/, '').trim();
+        const title = results[0].textContent.replace(/^<.*>/, '').trim();
         return new Manga(this, id, title);
     }
 
-    async _getMangas() {
-        // Do not retrieve light novels
-        const genres = await this.fetchDOM(
-            new Request(new URL('/genre', this.url), this.requestOptions),
-            'details:not(:last-child) li:first-child>a',
-        );
-        const mangaList = Array.from(new Set());
-        for (const genre of genres) {
-            mangaList.push(...(await this._getMangasFromGenre(genre.pathname)));
-        }
-
-        return mangaList;
+    _searchRequest(page) {
+        const uri = new URL('/searchresult', this.url);
+        uri.searchParams.set('fre', '');
+        uri.searchParams.set('page', page);
+        return new Request(uri, this.requestOptions);
     }
 
-    async _getMangasFromGenre(path) {
-        const results = await this.fetchDOM(
-            new Request(new URL(path, this.url), this.requestOptions),
-            this.pageNoSelector,
+    _mangasOf(dom) {
+        return [...dom.querySelectorAll('ul.listBox > li .titleName a')].map((element) => ({
+            id: new URL(element.getAttribute('href'), this.url).pathname.split('/')[2],
+            title: element.textContent.replace(/^<.*>/, '').trim(),
+        }));
+    }
+
+    async _getMangas() {
+        const first = await this.fetchDOM(this._searchRequest(1));
+        const mangas = this._mangasOf(first);
+        // the pager names the last page: the others are asked for a few at a time
+        const last = Math.max(
+            0,
+            ...[...first.querySelectorAll('.pager li a')]
+                .map((element) => parseInt(element.textContent.trim()))
+                .filter((page) => !isNaN(page)),
         );
-        const pageCount = results.length != 0 ? parseInt(results[0].text) : 1;
-
-        const mangaList = [];
-        for (let page = 1; page <= pageCount; page++) {
-            const results = await this.fetchDOM(
-                new Request(new URL(`${path}?page=${page}`, this.url), this.requestOptions),
-                'ul.listBox li div.titleName a',
+        if (last > 1) {
+            const pages = await inParallel(
+                pagesFrom(2, last),
+                async (page) => this._mangasOf(await this.fetchDOM(this._searchRequest(page))),
+                { concurrency: 3, wait: this.wait.bind(this) },
             );
-
-            mangaList.push(
-                ...results.map((e) => {
-                    return {
-                        id: e.pathname.split('/')[2],
-                        title: e.innerText.replace(/^<.*>/, '').trim(),
-                    };
-                }),
-            );
+            mangas.push(...pages.flat());
+        } else {
+            let dom = first;
+            for (let page = 2; dom.querySelector('.pager li.selected + li a'); page++) {
+                dom = await this.fetchDOM(this._searchRequest(page));
+                mangas.push(...this._mangasOf(dom));
+            }
         }
+        // a title can be on two pages when the list changes while it is read
+        const ids = new Set();
+        return mangas.filter((manga) => !ids.has(manga.id) && ids.add(manga.id));
+    }
 
-        return mangaList;
+    _contentListRequest(mangaId, page) {
+        const uri = new URL('title/content_list', this.apiURL);
+        uri.searchParams.set('title_id', mangaId);
+        uri.searchParams.set('order', 'down');
+        uri.searchParams.set('page', page);
+        return new Request(uri, this.requestOptions);
     }
 
     async _getChapters(manga) {
-        const chapterList = [];
-        const uri = new URL(`title/content_list/?title_id=${manga.id}`, this.apiURL);
-
-        const {
-            data: { html_page },
-        } = await this.fetchJSON(uri, this.requestOptions);
-        const doc = new DOMParser().parseFromString(html_page, 'text/html');
-        const pageBtn = doc.querySelector(this.pageNoSelector);
-
-        const pageCount = pageBtn ? parseInt(pageBtn.text) : 1;
-        for (let page = 1; page <= pageCount; page++) {
-            chapterList.push(...(await this._getChaptersFromPage(uri, page, manga.id)));
-        }
-
-        return chapterList;
+        const { data: first } = await this.fetchJSON(this._contentListRequest(manga.id, 1));
+        const lastPage = Math.max(
+            1,
+            ...[...this.createDOM(first.html_page).querySelectorAll('a[data-page]')]
+                .map((element) => parseInt(element.dataset.page))
+                .filter((page) => !isNaN(page)),
+        );
+        const others = await inParallel(
+            pagesFrom(2, lastPage),
+            async (page) => (await this.fetchJSON(this._contentListRequest(manga.id, page))).data,
+            { concurrency: 3, wait: this.wait.bind(this) },
+        );
+        return [first, ...others].flatMap((data) =>
+            [
+                ...this.createDOM(data.html_content).querySelectorAll(
+                    'ul.detailBox > li:not(:has(.nextUpdateBlock))',
+                ),
+            ].map((element) => this._chapterOf(element, manga.id)),
+        );
     }
 
-    async _getChaptersFromPage(uri, page, mangaId) {
-        const {
-            data: { html_content },
-        } = await this.fetchJSON(new Request(new URL(`${uri}&page=${page}`), this.requestOptions));
-        const doc = new DOMParser().parseFromString(html_content, 'text/html');
-        return [...doc.querySelectorAll('.inner_table')]
-            .filter((e) => e.querySelector('a[href*="/reader/"]'))
-            .map((e) => {
-                const btn = e.querySelector('a[href*="/reader/"]');
-                const contentId = btn.pathname.split('/')[2];
+    _chapterOf(element, mangaId) {
+        const isLocked = !element.querySelector(
+            '.btnBox a[href*="/reader/"]:not([href*="/preview/"])',
+        );
+        const isPreview = isLocked && !!element.querySelector('.btnBox a[href*="/preview/"]');
+        const contentId = element.id.replace(/^_content_area_/, '');
+        let prefix = '';
+        if (isLocked) {
+            prefix = isPreview ? '🔒 (Preview) ' : '🔒 ';
+        }
+        const titleElement = element.querySelector('.titleName');
+        // the id keeps the shape of the earlier versions (a query of the reader), so that the chapters stay known
+        const u0 = isPreview ? 1 : 0;
+        const u1 = encodeURIComponent(
+            `${this.url}/title/${mangaId}/?order=up&content_id=${contentId}`,
+        );
+        return {
+            id: `?cid=${contentId}&u0=${u0}&u1=${u1}`,
+            title: prefix + (titleElement ? titleElement.textContent.trim() : contentId),
+        };
+    }
 
-                let title = e.querySelector('.titleName').innerText.trim();
-                let u0 = 0;
-                if (btn.pathname.includes('/preview/')) {
-                    title += ' (Preview)';
-                    u0 = 1;
-                }
-
-                return {
-                    id: `?cid=${contentId}&u0=${u0}&u1=https%3A%2F%2Fmangaplaza.com%2Ftitle%2F${mangaId}%2F%3Forder%3Dup%26content_id%3D${contentId}`,
-                    title: title,
-                };
-            });
+    async _getPages(chapter) {
+        const query = new URL(chapter.id, this.baseURL).searchParams;
+        const contentInfo = new URL('https://reader.mangaplaza.com/sws/apis/bibGetCntntInfo.php');
+        contentInfo.searchParams.set('u0', query.get('u0') === '1' ? '1' : '0');
+        contentInfo.searchParams.set('u1', this.url);
+        const pages = await this._getPagesFromContentInfo(contentInfo, query.get('cid'));
+        if (pages.length === 0) {
+            throw new Error(
+                `"${chapter.title}" is not free on ${this.label}: it needs a login and a purchase.`,
+            );
+        }
+        return pages;
     }
 }

@@ -6,7 +6,8 @@ export default class TonizuToon extends WordPressMadara {
         super.id = 'tonizutoon';
         super.label = 'Tonizu Toon';
         this.tags = ['webtoon', 'turkish', 'scanlation'];
-        this.url = 'https://tonizu.xyz';
+        this.url = 'https://tonizu.top';
+        this.chapterMode = 'ajax';
         this.requestOptions.headers.set('x-referer', this.url);
     }
 }

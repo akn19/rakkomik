@@ -7,6 +7,5 @@ export default class MangaCross extends YoungChampion {
         super.label = 'ChampionCross';
         this.tags = ['manga', 'japanese'];
         this.url = 'https://championcross.jp';
-        this.queryManga = 'div.article-text > a';
     }
 }

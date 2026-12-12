@@ -6,6 +6,7 @@ export default class Hayalistic extends WordPressMadara {
         super.id = 'hayalistic';
         super.label = 'Hayalistic';
         this.tags = ['webtoon', 'turkish'];
-        this.url = 'https://hayalistic.com.tr';
+        this.url = 'https://hayalistic.online';
+        this.listMode = 'archive';
     }
 }

@@ -1,6 +1,7 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+// TOPTOON (toptoon.com), as HaruNeko reads it (TopToon.ts); the extensions of Keiyoushi are for other TOPTOON websites.
 export default class TopToon extends Connector {
     constructor() {
         super();
@@ -12,23 +13,34 @@ export default class TopToon extends Connector {
             login: 'https://toptoon.com/login',
         };
     }
+
     async _getMangaFromURI(uri) {
         const request = new Request(uri, this.requestOptions);
         const data = await this.fetchDOM(request, 'div.ep_comic_info span.comic_tit span');
         return new Manga(this, uri.pathname, data[0].textContent.trim());
     }
 
+    /*
+     * The page /hashtag loads every webtoon from a JSON file and filters it: the file itself also holds webtoons that
+     * are not shown (HaruNeko), so the list is the filtered one of the page.
+     */
     async _getMangas() {
-        const req = new Request(new URL('/hashtag', this.url), this.requestOptions);
-        const api = await this.fetchRegex(req, /fileUrl\s*:\s*'([^']+)'/g);
-        const request = new Request(api[0], this.requestOptions);
-        const data = await this.fetchJSON(request);
-        return data.map((item) => {
-            return {
-                id: item.meta.comicsListUrl,
-                title: item.meta.title,
-            };
-        });
+        const script = `
+            new Promise((resolve, reject) => {
+                setTimeout(() => {
+                    try {
+                        resolve(HashTag.list.comic.map(({ meta }) => ({
+                            id: meta.comicsListUrl,
+                            title: meta.title.trim(),
+                        })));
+                    } catch (error) {
+                        reject(error);
+                    }
+                }, 500);
+            });
+        `;
+        const request = new Request(new URL('/hashtag', this.url), this.requestOptions);
+        return Engine.Request.fetchUI(request, script);
     }
 
     async _getChapters(manga) {

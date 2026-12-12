@@ -6,7 +6,7 @@ export default class NiveraFansub extends WordPressMadara {
         super.id = 'niverafansub';
         super.label = 'Nivera Fansub';
         this.tags = ['webtoon', 'turkish', 'scanlation'];
-        this.url = 'https://niverafansub.org';
+        this.url = 'https://niverafansub.dev';
         this.requestOptions.headers.set('x-referer', this.url);
     }
 }

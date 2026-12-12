@@ -1,111 +1,99 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
+/**
+ * Comick (comick.live, mirror comick.art) is the copy of the closed comick.io: the comics are addressed by their slug
+ * (`/comic/<slug>`), the data of a page is embedded as JSON (`#comic-data`, `#sv-data`) and the chapters come from the
+ * API of the website itself (`/api/comics/<slug>/chapter-list`).
+ */
 export default class ComicK extends Connector {
     constructor() {
         super();
         super.id = 'comick';
         super.label = 'ComicK';
         this.tags = ['manga', 'english'];
-        this.url = 'https://comick.io';
-        this.apiurl = 'https://api.comick.io';
+        this.url = 'https://comick.live';
         this.requestOptions.headers.set('x-origin', this.url);
-        this.requestOptions.headers.set('x-referer', this.apiurl);
+        this.requestOptions.headers.set('x-referer', this.url + '/');
     }
 
     canHandleURI(uri) {
-        return /https?:\/\/comick\.(app|ink|cc|io)/.test(uri.origin);
+        return /^https?:\/\/(www\.)?comick\.(live|art)$/.test(uri.origin);
     }
 
-    async _getEmbeddedJSON(uri) {
+    // the JSON that the website embeds into its pages in a script element
+    async _getEmbeddedJSON(uri, id) {
         const request = new Request(uri, this.requestOptions);
-        const scripts = await this.fetchDOM(request, 'script#__NEXT_DATA__');
-        const data = JSON.parse(scripts[0].text);
-        return data.props.pageProps;
+        const [script] = await this.fetchDOM(request, 'script#' + id);
+        if (!script) {
+            throw new Error(`The page "${uri}" holds no data (#${id})!`);
+        }
+        return JSON.parse(script.text);
+    }
+
+    // the API answers 429 when it is asked too fast: it is asked again after a short pause, as the extension does
+    async _fetchAPI(path) {
+        const uri = new URL(path, this.url);
+        const request = new Request(uri, this.requestOptions);
+        request.headers.set('accept', 'application/json, text/plain, */*');
+        for (let attempt = 0; ; attempt++) {
+            try {
+                return await this.fetchJSON(request);
+            } catch (error) {
+                if (attempt >= 10 || !/status: 429/.test(error.message)) {
+                    throw error;
+                }
+                await this.wait(500);
+            }
+        }
     }
 
     async _getMangaFromURI(uri) {
-        const data = await this._getEmbeddedJSON(uri);
-        return new Manga(this, data.comic.hid, data.comic.title.trim());
+        const data = await this._getEmbeddedJSON(new URL(uri.pathname, this.url), 'comic-data');
+        return new Manga(this, data.slug, data.title.trim());
     }
 
     async _getMangas() {
-        let mangaList = [];
-        for (let page = 1, run = true; run; page++) {
-            const mangas = await this._getMangasFromPage(page);
-            mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
-        }
-        return mangaList;
-    }
-
-    async _getMangasFromPage(page) {
-        try {
-            const uri = new URL('/v1.0/search?limit=49&page=' + page, this.apiurl);
-            const request = new Request(uri, this.requestOptions);
-            await this.wait(500);
-            const data = await this.fetchJSONEx(request);
-            return data.message
-                ? []
-                : data.map((item) => {
-                      return {
-                          id: item.hid,
-                          title: item.title.trim(),
-                      };
-                  });
-        } catch (error) {
-            return [];
-        }
+        // the website only has a search that pages through a cursor, at two requests a second: far too slow for its catalog
+        throw new Error(
+            'This website provides a manga list that is to large to scrape, please copy and paste the URL containing the chapters directly from your browser into HakuNeko.',
+        );
     }
 
     async _getChapters(manga) {
-        let chapterList = [];
-        for (let page = 1, run = true; run; page++) {
-            const chapters = await this._getChaptersFromPage(manga, page);
-            chapters.length > 0 ? chapterList.push(...chapters) : (run = false);
-        }
-        return chapterList;
-    }
-
-    async _getChaptersFromPage(manga, page) {
-        const uri = new URL(`/comic/${manga.id}/chapters?page=${page}`, this.apiurl);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchJSONEx(request);
-        return data.chapters.map((item) => {
-            let title = '';
-            if (item.vol) {
-                title += `Vol. ${item.vol} `;
-            }
-            title += `Ch. ${item.chap}`;
-            if (item.title) {
-                title += ` - ${item.title}`;
-            }
-            title += ` (${item.lang})`;
-            if (item.group_name && item.group_name.length) {
-                title += ` [${item.group_name.join(', ')}]`;
-            }
-            return {
-                id: item.hid,
-                title: title,
-                language: item.lang,
-            };
-        });
+        const path = `/api/comics/${encodeURIComponent(manga.id)}/chapter-list`;
+        const first = await this._fetchAPI(path);
+        const rest = await inParallel(
+            pagesFrom(2, (first.pagination && first.pagination.last_page) || 1),
+            (page) => this._fetchAPI(path + '?page=' + page),
+            { concurrency: 2, perSecond: 2, wait: this.wait.bind(this) },
+        );
+        return [first, ...rest]
+            .flatMap((answer) => answer.data || [])
+            .map((item) => {
+                let title = '';
+                if (item.vol) {
+                    title += `Vol. ${item.vol} `;
+                }
+                title += `Ch. ${item.chap}`;
+                if (item.title) {
+                    title += ` - ${item.title}`;
+                }
+                title += ` (${item.lang})`;
+                if (item.group_name && item.group_name.length) {
+                    title += ` [${item.group_name.join(', ')}]`;
+                }
+                return {
+                    id: `/comic/${manga.id}/${item.hid}-chapter-${item.chap}-${item.lang}`,
+                    title: title,
+                    language: item.lang,
+                };
+            });
     }
 
     async _getPages(chapter) {
-        const uri = new URL('/chapter/' + chapter.id, this.apiurl);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchJSONEx(request);
-        return data.chapter.md_images.map((image) => `https://meo.comick.pictures/${image.b2key}`);
-    }
-
-    async fetchJSONEx(request, retries) {
-        try {
-            var data = await this.fetchJSON(request, retries);
-            return data;
-        } catch (error) {
-            if (error.message.includes('status: 400')) {
-                return { message: 'not found' };
-            }
-        }
+        const data = await this._getEmbeddedJSON(new URL(chapter.id, this.url), 'sv-data');
+        return data.chapter.images.map((image) => image.url);
     }
 }

@@ -7,7 +7,7 @@ export default class SaikaiScan extends Connector {
         super.id = 'saikaiscan';
         super.label = 'Saikaiscan';
         this.tags = ['manga', 'portuguese', 'webtoon', 'novel'];
-        this.url = 'https://saikaiscans.net';
+        this.url = 'https://housesaikai.net';
         this.api = 'https://api.saikaiscans.net/api/stories';
         this.imagesurl = 'https://s3-alpha.saikaiscans.net';
         this.novelContentQuery = 'div#leitor-serie-body';

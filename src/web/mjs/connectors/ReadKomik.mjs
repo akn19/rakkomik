@@ -6,7 +6,7 @@ export default class ReadKomik extends WordPressMangastream {
         super.id = 'readkomik';
         super.label = 'ReadKomik';
         this.tags = ['webtoon', 'english'];
-        this.url = 'https://www.readkomik.com';
+        this.url = 'https://novelstreams.com';
         this.path = '/manga/list-mode/';
     }
 }

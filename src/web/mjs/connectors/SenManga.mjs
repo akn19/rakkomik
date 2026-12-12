@@ -1,6 +1,12 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * SenManga (www.senmanga.com), a multilingual website apart from raw.senmanga.com (RawSenManga), as HaruNeko reads it
+ * (SenManga.ts; Keiyoushi has no extension for it): the list, a manga and its chapters come from /api/, the images of a
+ * chapter from the Next.js data of its page, loaded through the image proxy of the website. The reader shows the
+ * images only with the cookie `viewer=1`.
+ */
 export default class SenManga extends Connector {
     constructor() {
         super();
@@ -11,65 +17,70 @@ export default class SenManga extends Connector {
         this.links = {
             login: 'https://www.senmanga.com/login',
         };
-        this.requestOptions.headers.set('x-referer', this.url);
+        this.requestOptions.headers.set('x-referer', this.url + '/');
         this.requestOptions.headers.set('x-origin', this.url);
+        this.requestOptions.headers.set('x-cookie', 'viewer=1');
     }
 
     get icon() {
         return '/img/connectors/rawsenmanga';
     }
 
+    async _api(path) {
+        return this.fetchJSON(
+            new Request(new URL('/api/' + path, this.url), this.requestOptions),
+            3,
+        );
+    }
+
     async _getMangaFromURI(uri) {
-        const id = uri.href.split('/').pop();
-        const url = new URL('/api/title/' + id, this.url).href;
-        const request = new Request(url, this.requestOptions);
-        const data = await this.fetchJSON(request);
-        return new Manga(this, data.data.id, data.data.title.trim());
+        // /title/<id>
+        const id = uri.pathname.split('/').filter(Boolean).pop();
+        const { data } = await this._api('title/' + encodeURIComponent(id));
+        return new Manga(this, data.id, data.title.trim());
     }
 
     async _getMangas() {
-        const mangalist = [];
-        for (let offset = 0, run = true; run; offset += 60) {
-            const mangas = await this._getMangasFromPage(offset);
-            mangas.length > 0 ? mangalist.push(...mangas) : (run = false);
+        const mangaList = [];
+        for (let offset = 0, run = true; run; offset += 100) {
+            const { success, data } = await this._api('search?limit=100&offset=' + offset);
+            const mangas = success
+                ? data.map((manga) => ({ id: manga.id, title: manga.title.trim() }))
+                : [];
+            mangaList.push(...mangas);
+            run = mangas.length > 0;
+            // the API answers 500 when it is asked too fast (HaruNeko waits as long)
             await this.wait(500);
         }
-        return mangalist;
-    }
-
-    async _getMangasFromPage(offset) {
-        //note : website API is very broken, i got error 500 while browsing directory on a naked firefox
-        //cant fix that :/
-        const url = new URL('/api/search?limit=60&offset=' + offset, this.url);
-        const request = new Request(url, this.requestOptions);
-        const data = await this.fetchJSON(request);
-        return data.success
-            ? data.data.map((element) => new Manga(this, element.id, element.title.trim()))
-            : [];
+        const seen = new Set();
+        return mangaList.filter((manga) => !seen.has(manga.id) && seen.add(manga.id));
     }
 
     async _getChapters(manga) {
-        const url = new URL('/api/title/' + manga.id + '/chapters', this.url).href;
-        const request = new Request(url, this.requestOptions);
-        const data = await this.fetchJSON(request);
-        return !data.success
+        const { success, data } = await this._api(
+            'title/' + encodeURIComponent(manga.id) + '/chapters',
+        );
+        return !success
             ? []
-            : data.data
-                  .filter((element) => element.externalUrl == null) //i.e english chapters are on Mangaplus
-                  .map((element) => {
-                      return {
-                          id: '/read/' + element.id,
-                          title: element.full_title.trim() + ' (' + element.language.code + ')',
-                          language: element.language.code,
-                      };
-                  });
+            : data
+                  // chapters published elsewhere (e.g. the English ones on MANGA Plus) have no pages here
+                  .filter((chapter) => chapter.externalUrl == null)
+                  .map((chapter) => ({
+                      id: '/read/' + chapter.id,
+                      title: `${chapter.full_title.trim()} (${chapter.language.code})`,
+                      language: chapter.language.code,
+                  }))
+                  .reverse();
     }
 
     async _getPages(chapter) {
-        const request = new Request(this.url + chapter.id, this.requestOptions);
-        return Engine.Request.fetchUI(
-            request,
-            '__NEXT_DATA__.props.pageProps.chapter.pageList.url',
-        );
+        const request = new Request(new URL(chapter.id, this.url), this.requestOptions);
+        const [script] = await this.fetchDOM(request, 'script#__NEXT_DATA__');
+        const { pageProps } = JSON.parse(script.textContent).props;
+        return pageProps.chapter.pageList.url.map((link) => {
+            const proxy = new URL('/api/proxy', this.url);
+            proxy.searchParams.set('imageUrl', link);
+            return proxy.href;
+        });
     }
 }

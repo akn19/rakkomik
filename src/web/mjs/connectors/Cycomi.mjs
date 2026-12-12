@@ -12,7 +12,7 @@ export default class CyComi extends Connector {
     }
 
     canHandleURI(uri) {
-        return /https?:\/\/cycomi\.com\/title\/\d+$/.test(uri.origin);
+        return /^https?:\/\/(?:www\.)?cycomi\.com$/.test(uri.origin);
     }
 
     async _getMangaFromURI(uri) {
@@ -38,82 +38,91 @@ export default class CyComi extends Connector {
                 }
                 return accumulator;
             }, []);
-            mangas.length ? mangaList.push(...mangas) : (run = false);
+            mangaList.push(...mangas);
+            run = mangas.length > 0;
         }
         return mangaList;
     }
 
     async _getChapters(manga) {
         return [
-            ...(await this._fetchMangaVolumes(manga)),
             ...(await this._fetchMangaChapters(manga)),
+            ...(await this._fetchMangaVolumes(manga)),
         ];
     }
 
-    async _fetchMangaVolumes(manga) {
-        const request = new Request(
-            `${this.apiUrl}/singleBook/list?titleId=${manga.id}`,
-            this.requestOptions,
-        );
-        const { data, resultCode } = await this.fetchJSON(request);
-        return resultCode !== 1 || !data.singleBooks
-            ? []
-            : data.singleBooks.map((volume) => {
-                  const title = [volume.name, volume.stories].filter((item) => item).join(' - ');
-                  return { id: '/singleBook/detail?singleBookId=' + volume.id, title };
-              });
+    // the pages of a list of the API, which point to the next one with `nextCursor`
+    async _fetchPaginatedList(path) {
+        const items = [];
+        for (let cursor = undefined, run = true; run;) {
+            const uri = new URL(this.apiUrl + path);
+            if (cursor) {
+                uri.searchParams.set('cursor', cursor);
+            }
+            const { data, resultCode, nextCursor } = await this.fetchJSON(
+                new Request(uri, this.requestOptions),
+            );
+            if (resultCode !== 1 || !Array.isArray(data)) {
+                break;
+            }
+            items.push(...data);
+            run = !!nextCursor && nextCursor !== cursor && data.length > 0;
+            cursor = nextCursor;
+        }
+        return items;
     }
 
-    async _fetchMangaChapters(manga) {
-        const request = new Request(
-            `${this.apiUrl}/chapter/paginatedList?titleId=${manga.id}&sort=1`,
-            this.requestOptions,
+    // the volumes (HaruNeko: singleBook/paginatedList, singleBook/list is gone)
+    async _fetchMangaVolumes(manga) {
+        const volumes = await this._fetchPaginatedList(
+            `/singleBook/paginatedList?sort=1&limit=100&titleId=${manga.id}&isWebOnly=0`,
         );
-        const { data, resultCode } = await this.fetchJSON(request);
-        return resultCode !== 1 || !data
-            ? []
-            : data.map((chapter) => {
-                  const title = [chapter.name, chapter.subName].filter((item) => item).join(' - ');
-                  return {
-                      id: `/chapter/page/list?titleId=${manga.id}&chapterId=${chapter.id}`,
-                      title,
-                  };
-              });
+        return volumes.map((volume) => {
+            const title = [volume.name, volume.subName || volume.stories]
+                .filter((item) => item)
+                .join(' - ');
+            return { id: '/singleBook/detail?singleBookId=' + volume.id, title };
+        });
+    }
+
+    // the chapters, the newest first (Keiyoushi: sort=2)
+    async _fetchMangaChapters(manga) {
+        const chapters = await this._fetchPaginatedList(
+            `/chapter/paginatedList?titleId=${manga.id}&sort=2`,
+        );
+        return chapters.map((chapter) => {
+            const title = [chapter.name, chapter.subName].filter((item) => item).join(' - ');
+            return {
+                id: `/chapter/page/list?titleId=${manga.id}&chapterId=${chapter.id}`,
+                title,
+            };
+        });
     }
 
     async _getPages(chapter) {
-        if (chapter.id.startsWith('/singleBook/')) {
-            return this._fetchVolumePages(chapter);
+        const pages = chapter.id.startsWith('/singleBook/')
+            ? await this._fetchVolumePages(chapter)
+            : await this._fetchChapterPages(chapter);
+        if (!pages.length) {
+            throw new Error(`The chapter '${chapter.title}' is neither public, nor purchased!`);
         }
-        if (chapter.id.startsWith('/chapter/')) {
-            return this._fetchChapterPages(chapter);
-        }
-        return [];
+        return pages;
     }
 
     async _fetchVolumePages(volume) {
-        const request = new Request(this.apiUrl + volume.id, this.requestOptions);
-        const {
-            data: { id, chapters },
-        } = await this.fetchJSON(request);
-        return !chapters
-            ? []
-            : chapters.reduce(async (accumulator, chapter) => {
-                  const url = `${this.apiUrl}/singleBook/page/list?singleBookId=${id}&chapterId=${chapter.id}`;
-                  const request = new Request(url, this.requestOptions);
-                  const {
-                      data: { pages },
-                      resultCode,
-                  } = await this.fetchJSON(request, this.requestOptions);
-                  return resultCode !== 1
-                      ? accumulator
-                      : (await accumulator).concat(this._mapPages(volume, pages));
-              }, Promise.resolve([]));
+        const id = new URL(this.apiUrl + volume.id).searchParams.get('singleBookId');
+        const request = new Request(
+            `${this.apiUrl}/singleBook/page/list?singleBookId=${id}`,
+            this.requestOptions,
+        );
+        const { data, resultCode } = await this.fetchJSON(request);
+        return resultCode !== 1 || !data ? [] : this._mapPages(volume, data.pages || []);
     }
 
     async _fetchChapterPages(chapter) {
         const uri = new URL(this.apiUrl + chapter.id);
         const request = new Request(uri.origin + uri.pathname, {
+            ...this.requestOptions,
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -123,16 +132,14 @@ export default class CyComi extends Connector {
                 chapterId: parseInt(uri.searchParams.get('chapterId')),
             }),
         });
-        const {
-            data: { pages },
-            resultCode,
-        } = await this.fetchJSON(request);
-        return resultCode !== 1 ? [] : this._mapPages(chapter, pages);
+        const { data, resultCode } = await this.fetchJSON(request);
+        return resultCode !== 1 || !data ? [] : this._mapPages(chapter, data.pages || []);
     }
 
     _mapPages(container, pages) {
+        // pages without a type are images too (Keiyoushi takes every page)
         return pages
-            .filter((page) => page.type === 'image')
+            .filter((page) => page.image && (!page.type || page.type === 'image'))
             .sort((self, other) => self.pageNumber - other.pageNumber)
             .map((page) =>
                 page.image.includes('/end_page/')
@@ -146,10 +153,10 @@ export default class CyComi extends Connector {
         const request = new Request(uri, this.requestOptions);
         const response = await fetch(request);
         const buffer = await response.arrayBuffer();
-        const passphrase = new URL(payload).pathname
-            .split('/')
-            .filter((part) => /^[0-9a-zA-Z]{32}$/.test(part))
-            .shift();
+        const parts = new URL(payload).pathname.split('/');
+        // the key is a part of the path (Keiyoushi: the fourth one)
+        const passphrase =
+            parts.filter((part) => /^[0-9a-zA-Z]{32}$/.test(part)).shift() || parts[4];
         const data = {
             mimeType: response.headers.get('content-type'),
             data: this.decrypt(new Uint8Array(buffer), passphrase),
@@ -181,8 +188,8 @@ export default class CyComi extends Connector {
             indexKeySwapSource = (indexKeySwapSource + 1) % 256;
             indexKeySwapTarget = (indexKeySwapTarget + key[indexKeySwapSource]) % 256;
             const temp = key[indexKeySwapSource % 256];
-            ((key[indexKeySwapSource % 256] = key[indexKeySwapTarget]),
-                (key[indexKeySwapTarget] = temp));
+            key[indexKeySwapSource % 256] = key[indexKeySwapTarget];
+            key[indexKeySwapTarget] = temp;
             const xor = key[(key[indexKeySwapSource] + key[indexKeySwapTarget]) % 256];
             decrypted[index] = encrypted[index] ^ xor;
         }

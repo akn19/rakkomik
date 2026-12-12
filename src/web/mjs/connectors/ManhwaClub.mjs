@@ -7,5 +7,7 @@ export default class ManhwaClub extends WordPressMadara {
         super.label = 'ManhwaClub';
         this.tags = ['webtoon', 'hentai', 'multi-lingual'];
         this.url = 'https://manhwaclub.net';
+        this.listMode = 'archive';
+        this.chapterMode = 'ajax-paginated';
     }
 }

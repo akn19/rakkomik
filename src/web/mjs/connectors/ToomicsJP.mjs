@@ -9,6 +9,7 @@ export default class ToomicsJP extends Toomics {
         this.url = 'https://global.toomics.com/jp'; // URL for copy/paste detection
         this.requestOptions.headers.set('x-cookie', 'content_lang=jp');
 
-        this.path = '/jp/webtoon/ranking';
+        // the lists of the website: the ranking and the new series
+        this.path = ['/jp/webtoon/ranking', '/jp/webtoon/new_comics'];
     }
 }

@@ -1,5 +1,16 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { base64ToBytes, bytesToUtf8 } from '../engine/Crypto.mjs';
+
+/*
+ * マンガ図書館Z (www.mangaz.com), as the MangaToshokanZ extension of Keiyoushi reads it (src/ja/mangatoshokanz of
+ * keiyoushi/extensions-source, 2026-12): the list comes from the search pages of /title/addpage_renewal (50 titles a
+ * page), the chapters from /series/detail/<id> (a single book redirects to /book/detail/<id>), the pages from the base64
+ * JSON in `#doc` of the viewer on vw.mangaz.com. Every image is a strip of shuffled tiles that `scramble` puts back.
+ */
+
+const VIEWER = 'https://vw.mangaz.com/virgo/view/';
+const PAGE_SIZE = 50;
 
 export default class Mangaz extends Connector {
     constructor() {
@@ -8,66 +19,72 @@ export default class Mangaz extends Connector {
         super.label = 'Manga Library Z (マンガ図書館Z)';
         this.tags = ['manga', 'japanese'];
         this.url = 'https://www.mangaz.com';
+        // the names of the authors are left blank unless the language is Japanese
+        this.requestOptions.headers.set('x-cookie', '_LANG_=ja');
     }
 
     async _getMangas() {
-        let mangaList = [];
+        const mangas = new Map();
+        // the pages may count from 0 or 1: go on until a page is not full
         for (let page = 0, run = true; run; page++) {
-            let mangas = await this._getMangasFromPage(page);
-            mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
+            const items = await this._getMangasFromPage(page);
+            items.forEach((manga) => mangas.has(manga.id) || mangas.set(manga.id, manga));
+            run = items.length >= PAGE_SIZE;
         }
-        return mangaList;
+        return [...mangas.values()];
     }
 
     async _getMangasFromPage(page) {
-        const request = new Request(
-            new URL('/title/addpage_renewal?query=&page=' + page, this.url),
-            {
-                method: 'GET',
-                headers: {
-                    'X-Requested-With': 'XMLHttpRequest',
-                },
-            },
+        const uri = new URL('/title/addpage_renewal', this.url);
+        uri.searchParams.set('query', '');
+        uri.searchParams.set('page', page);
+        const request = new Request(uri, this.requestOptions);
+        request.headers.set('X-Requested-With', 'XMLHttpRequest');
+        const items = await this.fetchDOM(request, 'body > li');
+        return (
+            items
+                // titles that still wait for the consent of their authors cannot be read
+                .filter((item) => !item.querySelector('.iconConsent'))
+                .map((item) => {
+                    const anchor = item.querySelector('a[href*="/detail/"]');
+                    const title = item.querySelector('h2, span.trim, h4');
+                    return anchor && title
+                        ? {
+                              id: '/series/detail/' + anchor.href.split('/').filter(Boolean).pop(),
+                              title: title.textContent.trim(),
+                          }
+                        : undefined;
+                })
+                .filter(Boolean)
         );
-        const data = await this.fetchDOM(request, 'h4 > a');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                title: element.text.trim(),
-            };
-        });
     }
 
     async _getMangaFromURI(uri) {
         const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'li.title');
-        const id = uri.pathname + uri.search;
-        const title = data[0].textContent.trim();
-        return new Manga(this, id, title);
+        const [element] = await this.fetchDOM(request, 'li.title, .GA4_booktitle');
+        // /series/detail/<id>, or /book/detail/<id> of a single book (the series of a user may have another id)
+        return new Manga(this, uri.pathname, element.textContent.trim());
     }
 
     async _getPages(chapter) {
-        // the viewer scrambles every image into crops, `scramble` tells how to put them back
-        const script = `
-            new Promise(resolve => {
-                const jNamespace = JCOMI.namespace("JCOMI.document");
-                const jDocument = jNamespace.getDoc();
-                const enc = jDocument.Location.enc ? 'enc' : 'anne';
-                const imgs = jNamespace.getOrders().map(ele => {
-                    const img = jNamespace.getLocationDirAnne(enc) + ele.name + "?" + jDocument.verkey;
-                    return { img, scrambleData: ele.scramble };
-                });
-                resolve(imgs);
-            });
-        `;
-        const request = new Request(new URL(chapter.id, this.url), this.requestOptions);
-        const data = await Engine.Request.fetchUI(request, script, 2500);
-        return data.map(({ img, scrambleData }) =>
-            this.createConnectorURI({
-                url: this.getAbsolutePath(img, request.url),
-                scramble: scrambleData,
-            }),
+        const id = chapter.id.split('/').filter(Boolean).pop();
+        const request = new Request(VIEWER + id, this.requestOptions);
+        const [doc] = await this.fetchDOM(request, '#doc');
+        if (!doc) {
+            throw new Error(`The chapter '${chapter.title}' could not be opened!`);
+        }
+        const { Location: location, Orders: orders } = JSON.parse(
+            bytesToUtf8(base64ToBytes(doc.textContent.trim())),
         );
+        const folder = location.base + location.scramble_dir;
+        return orders
+            .sort((self, other) => self.no - other.no)
+            .map((order) =>
+                this.createConnectorURI({
+                    url: `${folder}/${order.name}`,
+                    scramble: order.scramble,
+                }),
+            );
     }
 
     async _handleConnectorURI(payload) {
@@ -98,22 +115,29 @@ export default class Mangaz extends Connector {
     }
 
     async _getChapters(manga) {
-        const request = new Request(new URL(manga.id, this.url), this.requestOptions);
-        const data = await this.fetchDOM(request, 'body');
-        return data[0].querySelector('li.item')
-            ? [...data[0].querySelectorAll('li.item')].map((ele) => {
-                  return {
-                      id: ele.querySelector('button').dataset['url'].replace('navi', 'virgo/view'),
-                      title: ele.querySelector('span').textContent.trim(),
-                  };
-              })
-            : [
-                  {
-                      id: data[0]
-                          .querySelector('button')
-                          .dataset['url'].replace('navi', 'virgo/view'),
-                      title: manga.title,
-                  },
-              ];
+        const response = await fetch(new Request(new URL(manga.id, this.url), this.requestOptions));
+        const dom = this.createDOM(await response.text());
+        // a single book is redirected to /book/detail/<id>: the book is its only chapter
+        if (new URL(response.url).pathname.startsWith('/book/')) {
+            const title = dom.querySelector('.GA4_booktitle');
+            return [
+                {
+                    id: VIEWER + new URL(response.url).pathname.split('/').filter(Boolean).pop(),
+                    title: title ? title.textContent.trim() : manga.title,
+                },
+            ];
+        }
+        return [...dom.querySelectorAll('.itemList li')]
+            .map((item) => {
+                const anchor = item.querySelector('a');
+                const title = item.querySelector('.title');
+                return anchor && title
+                    ? {
+                          id: VIEWER + anchor.href.split('/').filter(Boolean).pop(),
+                          title: title.textContent.trim(),
+                      }
+                    : undefined;
+            })
+            .filter(Boolean);
     }
 }

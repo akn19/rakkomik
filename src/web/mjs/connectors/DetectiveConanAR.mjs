@@ -7,5 +7,6 @@ export default class DetectiveConanAR extends WordPressMadara {
         super.label = 'العربية  كونان (Conan Arabic)';
         this.tags = ['manga', 'arabic'];
         this.url = 'https://manga.detectiveconanar.com';
+        this.chapterMode = 'ajax';
     }
 }

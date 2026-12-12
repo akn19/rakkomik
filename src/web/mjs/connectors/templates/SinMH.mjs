@@ -1,5 +1,12 @@
 import Connector from '../../engine/Connector.mjs';
 import Manga from '../../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../../engine/Parallel.mjs';
+
+/*
+ * SinMH: the reader of a family of Chinese websites (as the decorators SinMH of HaruNeko read it): the list from the
+ * pages of `this.path`, the chapters and the images from scripts that run on the pages of the website (`this.api` is
+ * the object of the reader that names the images).
+ */
 
 export default class SinMH extends Connector {
     constructor() {
@@ -15,7 +22,7 @@ export default class SinMH extends Connector {
         this.queryMangasPageCount = 'div.page-container ul.pagination li.last a';
         this.queryMangasPageCountMatch = /(\d+)(\/|\.html)?$/;
         this.queryMangas = 'ul#contList li p.ell a';
-        this.queryChapters = 'div.comic-chapters ul li a';
+        this.queryChapters = 'div.comic-chapters ul li a, div.chapter-list ul li a';
         this.queryChaptersScript = undefined;
         this.queryPagesScript = undefined;
     }
@@ -67,16 +74,18 @@ export default class SinMH extends Connector {
     }
 
     async _getMangas() {
-        let mangaList = [];
         const uri = new URL(this.path.replace('%PAGE%', 1), this.url);
         const request = new Request(uri, this.requestOptions);
         const data = await this.fetchDOM(request, this.queryMangasPageCount);
-        const pageCount = parseInt(data[0].href.match(this.queryMangasPageCountMatch)[1]);
-        for (let page = 1; page <= pageCount; page++) {
-            let mangas = await this._getMangasFromPage(page);
-            mangaList.push(...mangas);
-        }
-        return mangaList;
+        const match = data.length > 0 && data[0].href.match(this.queryMangasPageCountMatch);
+        const pageCount = match ? parseInt(match[1]) : 1;
+        // a few pages at a time: one after the other took minutes for the long lists
+        const pages = await inParallel(
+            pagesFrom(1, pageCount),
+            (page) => this._getMangasFromPage(page),
+            { concurrency: 3, perSecond: 3, wait: this.wait.bind(this) },
+        );
+        return pages.flat();
     }
 
     async _getMangasFromPage(page) {

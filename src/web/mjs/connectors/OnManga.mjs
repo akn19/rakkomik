@@ -1,11 +1,16 @@
-import WordPressMadara from './templates/WordPressMadara.mjs';
+import MangaReaderCMS from './templates/MangaReaderCMS.mjs';
 
-export default class OnManga extends WordPressMadara {
+// The website runs My Manga Reader CMS (as HaruNeko reads it)
+export default class OnManga extends MangaReaderCMS {
     constructor() {
         super();
         super.id = 'onmanga';
         super.label = 'On Manga';
-        this.tags = ['webtoon', 'english'];
-        this.url = 'https://onmanga.com';
+        this.tags = ['webtoon', 'arabic'];
+        this.url = 'https://www.onma.top';
+
+        this.queryChapters = 'ul.chapters li h5';
+        // the page of a manga names it in `div.single-managa` (sic)
+        this.queryTitleForURI = 'div.single-managa div.panel-heading, h2.widget-title';
     }
 }

@@ -12,8 +12,7 @@ export default class LoliVault extends FoolSlide {
         super.id = 'lolivault';
         super.label = 'LoliVault';
         this.tags = ['manga', 'high-quality', 'spanish', 'scanlation'];
-        this.url = 'https://lolivault.net';
-        this.path = '/online/directory/';
+        this.url = 'https://lector.lolivault.net';
         this.language = 'spanish';
     }
 }

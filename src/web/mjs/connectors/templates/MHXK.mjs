@@ -1,7 +1,11 @@
 import Connector from '../../engine/Connector.mjs';
 import Manga from '../../engine/Manga.mjs';
+import { inParallel, pagesFrom } from '../../engine/Parallel.mjs';
 
-// almost exactly the same as ZYMK, but as cloud service
+// the largest page of the list of the API
+const PAGE_SIZE = 48;
+
+// the websites of the 321mh cloud service (KanMan), read as the Kanman extension of Keiyoushi reads them
 export default class MHXK extends Connector {
     constructor() {
         super();
@@ -9,103 +13,113 @@ export default class MHXK extends Connector {
         super.label = undefined;
         this.tags = [];
         this.url = 'http://www.mhxk.com';
-        this.apiURL = 'https://cms-webapi.321mh.com';
-        this.subdomain = 'mhpic.';
 
-        this.queryMangaTitle = 'h1#detail-title';
-        // customer specific information for API requests
+        this.queryMangaTitle = 'div.description h1.title, h1.title';
+        // customer specific information of the service (the API of the website no longer asks for it)
         this.product = {
             id: 0,
             name: '',
             platform: 'pc',
         };
-
-        this.config = {
-            format: {
-                label: 'Image Format',
-                description:
-                    'In general JPEG is considered for premium users, however in some mangas JPEG might still work.',
-                input: 'select',
-                options: [
-                    { value: 'webp', name: 'WEBP' },
-                    { value: 'jpg', name: 'JPEG (Premium Only)' },
-                ],
-                value: 'webp',
-            },
-            quality: {
-                label: 'Image Quality',
-                description: 'High quality seems to be restricted, probably for premium only.',
-                input: 'select',
-                options: [
-                    { value: 'low', name: 'Low' },
-                    { value: 'middle', name: 'Medium' },
-                    { value: 'high', name: 'High (Premium Only)' },
-                ],
-                value: 'middle',
-            },
-        };
     }
+
+    // the API and the pages answer plain requests: no window has to open the website first
+    async _initializeConnector() {}
 
     async _getMangaFromURI(uri) {
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, this.queryMangaTitle);
-        let id = data[0].dataset.comicId || data[0].dataset.comic_id;
-        let title = data[0].textContent.trim();
-        return new Manga(this, id, title);
-    }
-
-    _createProviderURI(endpoint) {
-        let uri = new URL('/api/v1/info' + endpoint, this.apiURL);
-        uri.searchParams.set('product_id', this.product.id);
-        uri.searchParams.set('productname', this.product.name);
-        uri.searchParams.set('platformname', this.product.platform);
-        return uri;
+        // the address of a manga is `/<comic id>/`
+        const id = uri.pathname.split('/').find((segment) => segment);
+        const [data] = await this.fetchDOM(
+            new Request(uri, this.requestOptions),
+            this.queryMangaTitle,
+        );
+        return new Manga(this, id, data.textContent.trim());
     }
 
     _createCustomerURI(endpoint) {
-        let uri = new URL('/api' + endpoint, this.url);
-        return uri;
+        return new URL('/api' + endpoint, this.url);
+    }
+
+    _xhrRequest(uri, referer) {
+        const request = new Request(uri, this.requestOptions);
+        request.headers.set('x-requested-with', 'XMLHttpRequest');
+        request.headers.set('x-referer', referer || this.url + '/');
+        return request;
     }
 
     async _getMangas() {
-        let uri = this._createCustomerURI('/getComicList/');
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchJSON(request);
-        return data.data.map((manga) => {
-            return {
-                id: manga.comic_id, // manga.comic_newid
-                title: manga.comic_name,
-            };
-        });
+        // the listing of the website names its last page; removed series leave empty pages in between
+        const pages = await this.fetchDOM(
+            new Request(new URL('/sort/all.html', this.url), this.requestOptions),
+            'div.J_pages a',
+        );
+        const last = Math.max(
+            1,
+            ...pages.map((element) => parseInt(element.textContent.trim(), 10) || 0),
+        );
+        const lists = await inParallel(
+            pagesFrom(1, last),
+            async (page) => {
+                const uri = this._createCustomerURI('/getsortlist/');
+                uri.searchParams.set('orderby', 'click');
+                uri.searchParams.set('search_key', '');
+                uri.searchParams.set('page', page);
+                uri.searchParams.set('size', PAGE_SIZE);
+                const { data } = await this.fetchJSON(this._xhrRequest(uri));
+                return (data && data.data) || [];
+            },
+            { concurrency: 4, perSecond: 4, wait: (ms) => this.wait(ms) },
+        );
+        const seen = new Set();
+        return lists
+            .flat()
+            .map((manga) => ({ id: String(manga.comic_id), title: manga.comic_name.trim() }))
+            .filter((manga) => !seen.has(manga.id) && seen.add(manga.id));
     }
 
     async _getChapters(manga) {
-        let uri = this._createCustomerURI('/getComicInfoBody/');
-        uri.searchParams.set('comic_id', manga.id);
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchJSON(request);
-        return data.data.comic_chapter.map((chapter) => {
-            return {
-                id: chapter.chapter_newid, // chapter.chapter_id
-                title: chapter.chapter_name,
-                language: '',
-            };
-        });
+        // unlike the API (and the mobile website), the page of the manga also lists the paid chapters, with a lock
+        const uri = new URL(`/${manga.id}/`, this.url);
+        const items = await this.fetchDOM(
+            new Request(uri, this.requestOptions),
+            '#j_chapter_list > li.item',
+        );
+        return items
+            .map((item) => {
+                const link = item.querySelector('a');
+                const name = item.querySelector('p.name');
+                if (!link || !name) {
+                    return undefined;
+                }
+                const title = name.textContent.trim();
+                return {
+                    // the id of the chapter is the name of its page (`/<comic id>/<chapter newid>.html`)
+                    id: link
+                        .getAttribute('href')
+                        .split('/')
+                        .filter(Boolean)
+                        .pop()
+                        .replace(/\.html$/, ''),
+                    title: item.classList.contains('lock') ? `🔒 ${title}` : title,
+                    language: '',
+                };
+            })
+            .filter(Boolean)
+            .reverse();
     }
 
     async _getPages(chapter) {
-        let uri = this._createCustomerURI('/getchapterinfo');
+        const uri = this._createCustomerURI('/getchapterinfov2');
         uri.searchParams.set('comic_id', chapter.manga.id);
         uri.searchParams.set('chapter_newid', chapter.id);
-        let request = new Request(uri, this.requestOptions);
-        let data = (await this.fetchJSON(request)).data.current_chapter;
-        let pages = [];
-        for (let index = data.start_num; index <= data.end_num; index++) {
-            let page = new URL(data.rule.replace('$$', index), request.url);
-            page.hostname = this.subdomain + data.chapter_domain;
-            page.pathname += `-${this.product.name}.${this.config.quality.value}.${this.config.format.value}`;
-            pages.push(page.href);
+        const referer = new URL(`/${chapter.manga.id}/${chapter.id}.html`, this.url).href;
+        // the links of the images are signed for an hour: they are always asked for again
+        const { data } = await this.fetchJSON(this._xhrRequest(uri, referer));
+        const images =
+            (data && data.current_chapter && data.current_chapter.chapter_img_list) || [];
+        if (!images.length) {
+            throw new Error(`"${chapter.title}" is locked on ${this.label}.`);
         }
-        return pages;
+        return images;
     }
 }

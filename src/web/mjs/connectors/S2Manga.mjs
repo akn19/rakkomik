@@ -6,10 +6,6 @@ export default class S2Manga extends WordPressMadara {
         super.id = 's2manga';
         super.label = 'S2Manga';
         this.tags = ['manga', 'webtoon', 'english'];
-        this.url = 'https://s2manga.com';
-    }
-
-    _createMangaRequest(page) {
-        return new Request(new URL(`/manga/page/${page}/`, this.url), this.requestOptions);
+        this.url = 'https://s2read.com';
     }
 }

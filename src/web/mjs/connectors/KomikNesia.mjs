@@ -38,6 +38,9 @@ export default class KomikNesia extends Connector {
         return /^https?:\/\/(?:[\w-]+\.)?komiknesiaku\.com$/.test(uri.origin);
     }
 
+    // nothing comes from the website itself (only from its API), and the website may be down while the API answers
+    async _initializeConnector() {}
+
     // `/komik/<slug>` or `/view/<slug>`: the slug
     _slugOf(path) {
         return path.split('/').filter(Boolean).pop();

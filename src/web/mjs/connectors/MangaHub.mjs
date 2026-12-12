@@ -1,6 +1,23 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
+import { bytesToHex } from '../engine/Crypto.mjs';
 
+// the answers of the API that a new key may help with
+const API_KEY_ERROR = /rate\s*limit|api\s*key\s*(?:invalid)?|encryption(?:\s*error)?/i;
+
+// URL-safe Base64 (as the website encodes the keys and the encrypted pages) to bytes
+function bytesFromBase64URL(text) {
+    const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
+
+/**
+ * The websites of MangaHub (mangahub.io and its mirrors, see the subclasses): everything comes from the GraphQL API of
+ * the website itself (/graphql), as the mangahub theme of Keiyoushi and HaruNeko read it. The API asks for a key in the
+ * header `x-mhub-access` and the cookie `mhub_access`: any random one is taken, a key that wears out is replaced with
+ * the one the website hands out on a page of a chapter, or else with a new random one. `this.path` names the source of
+ * the website in the API (m01 for mangahub.io).
+ */
 export default class MangaHub extends Connector {
     constructor() {
         super();
@@ -8,223 +25,220 @@ export default class MangaHub extends Connector {
         super.label = 'MangaHub';
         this.tags = ['manga', 'english'];
         this.url = 'https://mangahub.io';
-        this.apiURL = 'https://api.mghcdn.com/graphql';
         this.cdnURL = 'https://imgx.mghcdn.com';
 
         this.path = 'm01';
-        this.requestOptions.headers.set('x-origin', this.url);
-        this.requestOptions.headers.set('x-referer', `${this.url}/`);
-        this.requestOptions.headers.set('Accept-Language', 'en-US,en;q=0.9');
-
-        this.useReloadKeyParam = false;
+        this.requestOptions.headers.set('Accept-Language', 'en-US,en;q=0.5');
+        this.apiKey = '';
     }
 
+    // nothing to prepare but a key for the API
     async _initializeConnector() {
-        await this._fetchApiKey(null, null);
-        if (!this.requestOptions.headers.get('x-mhub-access')) {
-            throw new Error(
-                `${this.label}: Can't initialize the API key! Try selecting another manga from this connector!`,
-            );
+        this.apiKey = this._randomKey();
+    }
+
+    _randomKey() {
+        return bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    }
+
+    // a request to the website, with its address (this.url may be the one of a subclass) and the key of the API
+    _request(uri, init = {}) {
+        const request = new Request(uri, {
+            ...this.requestOptions,
+            ...init,
+            headers: new Headers(this.requestOptions.headers),
+        });
+        request.headers.set('x-referer', this.url + '/');
+        request.headers.set('x-cookie', 'mhub_access=' + this.apiKey);
+        return request;
+    }
+
+    /**
+     * The answer of the API to a query; with a new key and again when the key wore out.
+     * @param {string} query
+     * @param {string} [refreshPath] the page that hands out a new key (a chapter of the series)
+     */
+    async _fetchAPI(query, refreshPath) {
+        if (!this.apiKey) {
+            this.apiKey = this._randomKey();
+        }
+        for (let attempt = 0; ; attempt++) {
+            const request = this._request(new URL('/graphql', this.url), {
+                method: 'POST',
+                body: JSON.stringify({ query }),
+            });
+            request.headers.set('content-type', 'application/json');
+            request.headers.set('accept', 'application/json');
+            request.headers.set('x-origin', this.url);
+            request.headers.set('x-mhub-access', this.apiKey);
+            const data = await this.fetchJSON(request);
+            if (!data.errors) {
+                return data.data;
+            }
+            const message = data.errors.map((error) => error.message).join('\n');
+            if (attempt >= 2 || !API_KEY_ERROR.test(message)) {
+                throw new Error(`${this.label} errors: ${message}`);
+            }
+            if (/rate\s*limit/i.test(message)) {
+                await this.wait(2500);
+            }
+            // first the key from a page of the website, then a random one
+            const key = this.apiKey;
+            if (attempt === 0) {
+                await this._renewApiKey(refreshPath);
+            }
+            if (this.apiKey === key) {
+                this.apiKey = this._randomKey();
+            }
         }
     }
 
+    // the key that the website sets as cookie on the page of a chapter (asked to reload its key)
+    async _renewApiKey(refreshPath) {
+        try {
+            const path =
+                refreshPath ||
+                `/chapter/martial-peak/chapter-${1000 + Math.floor(Math.random() * 2000)}`;
+            const uri = new URL(path, this.url);
+            uri.searchParams.set('reloadKey', '1');
+            // a page of a licensed series leads to another domain, which would get the key
+            const request = this._request(uri, { redirect: 'manual' });
+            request.headers.set(
+                'x-referer',
+                new URL('/manga/' + path.split('/')[2], this.url).href,
+            );
+            await fetch(request);
+            const [cookie] = await window.hakuneko.session.getCookies({
+                url: this.url,
+                name: 'mhub_access',
+            });
+            if (cookie && cookie.value) {
+                this.apiKey = cookie.value;
+            }
+        } catch {
+            // a random key instead
+        }
+    }
+
+    // the text of a GraphQL string
+    _quote(text) {
+        return JSON.stringify(String(text));
+    }
+
     async _getMangaFromURI(uri) {
-        const request = new Request(uri, this.requestOptions);
-        request.headers.set('x-sec-fetch-dest', 'document');
-        request.headers.set('x-sec-fetch-mode', 'navigate');
-        request.headers.set('Upgrade-Insecure-Requests', 1);
-        request.headers.delete('x-origin');
-        request.headers.delete('x-mhub-access');
-        const data = await this.fetchDOM(request, 'div#mangadetail div.container-fluid div.row h1');
-        const id = uri.pathname
-            .split('/')
-            .filter((e) => e)
-            .pop();
-        const title = data[0].firstChild.textContent.trim();
-        return new Manga(this, id, title);
+        // a series (/manga/<slug>) or one of its chapters (/chapter/<slug>/chapter-<number>)
+        const slug = uri.pathname.split('/')[2];
+        const data = await this._fetchAPI(
+            `{ manga(x: ${this.path}, slug: ${this._quote(slug)}) { title, slug } }`,
+            `/manga/${slug}`,
+        );
+        return new Manga(this, data.manga.slug || slug, this._decodeEntities(data.manga.title));
     }
 
     async _getMangas() {
         const mangaList = [];
         for (let offset = 0, run = true; run; offset += 50) {
-            const gql = `{
-                search(x: ${this.path}, q: "", genre: "all", mod: ALPHABET, limit: 50, offset: ${offset}) {
-                    rows {
-                        id, slug, title
-                    }
-                }
-            }`;
             const {
                 search: { rows },
-            } = await this.fetchGraphQL(this.apiURL, undefined, gql, undefined);
-            rows.length > 0
-                ? mangaList.push(...rows.map((manga) => ({ id: manga.slug, title: manga.title })))
-                : (run = false);
+            } = await this._fetchAPI(
+                `{ search(x: ${this.path}, q: "", genre: "all", mod: ALPHABET, limit: 50, offset: ${offset}) { rows { id, slug, title } } }`,
+            );
+            mangaList.push(
+                ...rows.map((manga) => ({
+                    id: manga.slug,
+                    title: this._decodeEntities(manga.title),
+                })),
+            );
+            run = rows.length > 0;
         }
         return mangaList;
     }
 
     async _getChapters(manga) {
-        const gql = `{
-            manga(x: ${this.path}, slug: "${manga.id}") {
-                chapters {
-                    id, number, title, slug
-                }
-            }
-        }`;
-        const data = await this.fetchGraphQL(this.apiURL, undefined, gql, undefined);
-        return data.manga.chapters.map((chapter) => {
-            const title = `Ch. ${chapter.number} - ${chapter.title}`;
-            return {
-                id: chapter.number, // chapter.id, chapter.slug,
-                title: title.trim(),
-                language: '',
-            };
-        });
+        const data = await this._fetchAPI(
+            `{ manga(x: ${this.path}, slug: ${this._quote(manga.id)}) { chapters { number, title } } }`,
+            `/manga/${manga.id}`,
+        );
+        return data.manga.chapters
+            .map((chapter) => {
+                const number = String(chapter.number);
+                const title = (chapter.title || '').trim().replace(/\s+/g, ' ');
+                return {
+                    id: chapter.number,
+                    title: title.includes(number)
+                        ? title
+                        : title
+                          ? `Chapter ${number} - ${title}`
+                          : `Chapter ${number}`,
+                    language: '',
+                };
+            })
+            .reverse();
     }
 
     async _getPages(chapter) {
-        const gql = `{
-            chapter(x: ${this.path}, slug: "${chapter.manga.id}", number: ${chapter.id}) {
-                pages
-            }
-        }`;
         const {
             chapter: { pages },
-        } = await this.fetchGraphQL(this.apiURL, undefined, gql, undefined);
-        const data = JSON.parse(pages);
-        const images = data.i ? data.i : Object.values(data);
-        const prefix = data.p || '';
-        return images.map((page) =>
-            this.createConnectorURI(new URL(prefix + page, this.cdnURL).href),
+        } = await this._fetchAPI(
+            `{ chapter(x: ${this.path}, slug: ${this._quote(chapter.manga.id)}, number: ${parseFloat(chapter.id)}) { pages, mangaID, number } }`,
+            `/chapter/${chapter.manga.id}/chapter-${chapter.id}`,
+        );
+        const data = JSON.parse(
+            pages.startsWith('enc:v1') ? await this._decryptPages(pages) : pages,
+        );
+        // {"p":"<prefix>","i":["<image>",...]}, or a list (or object) of the images
+        const images = data.i ? data.i.map((image) => (data.p || '') + image) : Object.values(data);
+        return images.map((image) =>
+            this.createConnectorURI(
+                /^https?:\/\//.test(image) ? image : `${this.cdnURL}/${image.replace(/^\/+/, '')}`,
+            ),
         );
     }
 
+    // enc:v1:<key id>:<iv>:<tag>:<cipher text>, AES-GCM with a key of the website (/api/chapter-crypto)
+    async _decryptPages(pages) {
+        const request = this._request(new URL('/api/chapter-crypto', this.url));
+        request.headers.set('accept', 'application/json');
+        const params = await this.fetchJSON(request);
+        const [, , keyId, iv, tag, cipher] = pages.split(':');
+        const keyData =
+            (params.keys && params.keys[keyId]) ||
+            (!params.keyId || params.keyId === keyId ? params.key : undefined);
+        if (!keyData) {
+            throw new Error(`${this.label}: the key "${keyId}" of the pages is unknown!`);
+        }
+        const key = await crypto.subtle.importKey(
+            'raw',
+            bytesFromBase64URL(keyData),
+            { name: 'AES-GCM' },
+            false,
+            ['decrypt'],
+        );
+        const plain = await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: bytesFromBase64URL(iv), tagLength: 128 },
+            key,
+            new Uint8Array([...bytesFromBase64URL(cipher), ...bytesFromBase64URL(tag)]),
+        );
+        return new TextDecoder().decode(plain);
+    }
+
+    // the titles of the API may hold HTML entities (&amp;, &#039;)
+    _decodeEntities(text) {
+        const element = document.createElement('textarea');
+        element.innerHTML = text;
+        return element.value.trim();
+    }
+
     async _handleConnectorURI(payload) {
+        // the images come from the CDN, without the key of the API
         const request = new Request(payload, this.requestOptions);
+        request.headers.set('x-referer', this.url + '/');
         request.headers.set('x-sec-fetch-dest', 'image');
         request.headers.set('x-sec-fetch-mode', 'no-cors');
-        request.headers.delete('x-origin');
-        request.headers.delete('x-mhub-access');
         const response = await fetch(request);
         let data = await response.blob();
         data = await this._blobToBuffer(data);
         this._applyRealMime(data);
         return data;
     }
-
-    /******************/
-    /* Begin MangaHub */
-    /******************/
-
-    _randomInteger(min, max) {
-        return Math.floor(Math.random() * (max - min + 1)) + min;
-    }
-
-    async _updateCookies(chapterNumber) {
-        const now = Date.now();
-        if (chapterNumber > 1) {
-            chapterNumber -= 1;
-        }
-        const recently = {
-            url: this.url,
-            name: 'recently',
-            value: encodeURIComponent(
-                `{"${now - this._randomInteger(0, 1200)}":{"mangaID":${this._randomInteger(1, 30000)},"number":${chapterNumber}}}`,
-            ),
-            path: '/',
-            expirationDate: now / 1000 + 3 * 31 * 24 * 60 * 60,
-        };
-        await window.hakuneko.session.setCookie(recently);
-    }
-
-    async _getCookieValue(name) {
-        let cookie = await window.hakuneko.session.getCookies({
-            url: this.url,
-            name: name,
-            path: '/',
-        });
-        cookie = cookie.shift();
-        return !cookie ? null : cookie.value;
-    }
-
-    async _fetchApiKey(mangaSlug, chapterNumber, stop = false) {
-        let path = '';
-        if (mangaSlug && chapterNumber) {
-            await this._updateCookies(chapterNumber);
-            path = `${this.url}/manga/${mangaSlug}`;
-        } else {
-            path = `${this.url}/`;
-        }
-
-        const uri = new URL(path);
-        if (this.useReloadKeyParam) uri.searchParams.append('reloadKey', '1');
-        const request = new Request(uri, this.requestOptions);
-        request.headers.set('x-sec-fetch-dest', 'document');
-        request.headers.set('x-sec-fetch-mode', 'navigate');
-        request.headers.set('Upgrade-Insecure-Requests', 1);
-        request.headers.delete('x-origin');
-        request.headers.delete('x-mhub-access');
-
-        const oldMhubAccess = await this._getCookieValue('mhub_access');
-
-        await window.hakuneko.session.removeCookie(this.url, 'mhub_access');
-        await fetch(request);
-
-        const mhubAccess = await this._getCookieValue('mhub_access');
-
-        if (!stop && (!mhubAccess || oldMhubAccess === mhubAccess)) {
-            const oldKey = this.requestOptions.headers.get('x-mhub-access');
-            this.useReloadKeyParam = !this.useReloadKeyParam;
-            await this._fetchApiKey(null, null, true);
-            if (!this.requestOptions.headers.get('x-mhub-access')) {
-                this.requestOptions.headers.set('x-mhub-access', oldKey);
-                throw new Error(`${this.label}: Can't update the API key!`);
-            }
-        } else {
-            this.requestOptions.headers.set('x-mhub-access', mhubAccess);
-        }
-    }
-
-    async fetchGraphQL(request, operationName, query, variables) {
-        const initReloadKeyValue = this.useReloadKeyParam;
-
-        for (let i = 0; i < 3; i++) {
-            try {
-                return await super.fetchGraphQL(request, operationName, query, variables);
-            } catch (error) {
-                if (
-                    error.message.includes(' errors: ') &&
-                    /(api)?\s*rate\s*limit\s*(excessed)?|api\s*key\s*(invalid)?/i.test(
-                        error.message,
-                    )
-                ) {
-                    // In case they will give different expired API keys in cookies
-                    if (i > 0 && initReloadKeyValue === this.useReloadKeyParam) {
-                        this.useReloadKeyParam = !this.useReloadKeyParam;
-                    } else if (i > 0) {
-                        // We tried to update with and without 'reloadKey' parameter
-                        // Therefore, we're throwing an error!
-                        throw new Error(error.message);
-                    }
-
-                    let mangaSlug = query.match(/slug:\s*"(.+)"/);
-                    if (mangaSlug) {
-                        mangaSlug = mangaSlug[1];
-                    }
-                    let chapterNumber = query.match(/number:\s*(\d+)/);
-                    if (chapterNumber) {
-                        chapterNumber = chapterNumber[1];
-                    }
-                    await this._fetchApiKey(mangaSlug, chapterNumber);
-                } else {
-                    throw new Error(error.message);
-                }
-            }
-        }
-    }
-
-    /*****************/
-    /* END  MangaHub */
-    /*****************/
 }

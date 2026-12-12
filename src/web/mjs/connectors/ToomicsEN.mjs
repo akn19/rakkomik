@@ -15,6 +15,7 @@ export default class ToomicsEN extends Toomics {
         this.url = 'https://global.toomics.com/en'; // URL for copy/paste detection
         this.requestOptions.headers.set('x-cookie', 'content_lang=en');
 
-        this.path = '/en/webtoon/ranking';
+        // the lists of the website: the ranking and the new series
+        this.path = ['/en/webtoon/ranking', '/en/webtoon/new_comics'];
     }
 }

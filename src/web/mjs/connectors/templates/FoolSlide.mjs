@@ -1,5 +1,7 @@
 import Connector from '../../engine/Connector.mjs';
+import Manga from '../../engine/Manga.mjs';
 
+// Reader: https://foolcode.github.io/FoOlSlide/ (read as the FoolSlide multisrc of Keiyoushi and HaruNeko read it)
 export default class FoolSlide extends Connector {
     constructor() {
         super();
@@ -7,76 +9,65 @@ export default class FoolSlide extends Connector {
         super.label = undefined;
         this.url = undefined;
 
+        // the directory of the reader, its pages are `{path}{page}/`
         this.path = '/directory/';
 
-        this.defaultPageCount = 1; // pages when no link was found
-        this.queryMangasPageCount = 'div.prevnext div.next a:first-of-type';
-        this.queryMangas = 'div.list div.group > div.title a';
-        this.queryChapters = 'div.list div.element div.title a';
-        //this.queryPages = '';
+        this.queryMangas = 'div.group';
+        // the link of a manga in its entry of the directory (the first one that has its title)
+        this.queryMangaLink = 'div.title a, a[title]';
+        this.queryMangasNextPage = 'div.next';
+        this.queryMangaTitle = 'div.info h1.title, div.comic h1.title, h1.title';
+        this.queryChapters = 'div.list div.element div.title a, div.group div.element div.title a';
         this.language = '';
     }
 
     /**
-     *
+     * A request that answers the question of the reader whether adult content may be shown, as the reader asks it on
+     * the page of a manga and of a chapter.
      */
-    _getMangaListFromPages(mangaPageLinks, index) {
-        if (index === undefined) {
-            index = 0;
-        }
-        return this.wait(0)
-            .then(() => this.fetchDOM(mangaPageLinks[index], this.queryMangas, 5))
-            .then((data) => {
-                let mangaList = data.map((element) => {
-                    return {
-                        id: this.getRelativeLink(element),
-                        title: element.text.trim(),
-                    };
-                });
-                if (index < mangaPageLinks.length - 1) {
-                    return this._getMangaListFromPages(mangaPageLinks, index + 1).then((mangas) =>
-                        mangas.concat(mangaList),
-                    );
-                } else {
-                    return Promise.resolve(mangaList);
-                }
-            });
+    _adultRequest(uri) {
+        const request = new Request(uri, {
+            ...this.requestOptions,
+            method: 'POST',
+            body: 'adult=true',
+            headers: new Headers(this.requestOptions.headers),
+        });
+        request.headers.set('content-type', 'application/x-www-form-urlencoded');
+        request.headers.set('x-origin', new URL(this.url).origin);
+        return request;
     }
 
-    /**
-     *
-     */
-    _getMangaList(callback) {
-        this.fetchDOM(this.url + this.path, this.queryMangasPageCount)
-            .then((data) => {
-                let pageCount =
-                    data.length === 0
-                        ? this.defaultPageCount
-                        : parseInt(data[0].href.match(/(\d+)\/$/)[1]);
-                let pageLinks = [...new Array(pageCount).keys()].map(
-                    (page) => this.url + this.path + (page + 1) + '/',
-                );
-                return this._getMangaListFromPages(pageLinks);
-            })
-            .then((data) => {
-                callback(null, data);
-            })
-            .catch((error) => {
-                console.error(error, this);
-                callback(error, undefined);
-            });
+    async _getMangas() {
+        const mangas = new Map();
+        for (let page = 1; ; page++) {
+            const uri = new URL(this.path + page + '/', this.url);
+            const dom = await this.fetchDOM(new Request(uri, this.requestOptions), undefined, 5);
+            const fresh = [...dom.querySelectorAll(this.queryMangas)]
+                .map((group) => group.querySelector(this.queryMangaLink))
+                .filter(Boolean)
+                .map((element) => ({
+                    id: this.getRelativeLink(element),
+                    title: (element.text || element.title || '').trim(),
+                }))
+                .filter((manga) => manga.title && !mangas.has(manga.id));
+            fresh.forEach((manga) => mangas.set(manga.id, manga));
+            // the last page has no link to the next one; a page past it repeats one before it, or is empty
+            if (fresh.length === 0 || !dom.querySelector(this.queryMangasNextPage)) {
+                return [...mangas.values()];
+            }
+        }
+    }
+
+    async _getMangaFromURI(uri) {
+        const [element] = await this.fetchDOM(this._adultRequest(uri), this.queryMangaTitle);
+        return element
+            ? new Manga(this, uri.pathname + uri.search, element.textContent.trim())
+            : super._getMangaFromURI(uri);
     }
 
     async _getChapters(manga) {
         let uri = new URL(manga.id, this.url);
-        let request = new Request(uri, {
-            method: 'POST',
-            body: 'adult=true',
-            headers: {
-                'content-type': 'application/x-www-form-urlencoded',
-            },
-        });
-        let data = await this.fetchDOM(request, this.queryChapters);
+        let data = await this.fetchDOM(this._adultRequest(uri), this.queryChapters);
         return data.map((element) => {
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, this.url),
@@ -87,14 +78,7 @@ export default class FoolSlide extends Connector {
     }
 
     async _getPages(chapter) {
-        let uri = new URL(chapter.id, this.url);
-        let request = new Request(uri, {
-            method: 'POST',
-            body: 'adult=true',
-            headers: {
-                'content-type': 'application/x-www-form-urlencoded',
-            },
-        });
+        let request = this._adultRequest(new URL(chapter.id, this.url));
         let response = await fetch(request);
         let data = await response.text();
         let pages = undefined;

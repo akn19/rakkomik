@@ -1,6 +1,10 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * Scantrad Union (WordPress): /projets/ lists every project on one page, a project page lists its chapters with a
+ * button to the reader, and the reader shows the images of the chapter in #webtoon.
+ */
 export default class ScantradUnion extends Connector {
     constructor() {
         super();
@@ -11,71 +15,120 @@ export default class ScantradUnion extends Connector {
         this.language = 'fr';
     }
 
+    formatTitle(text) {
+        return text
+            .trim()
+            .replace(/^\[Partenaire\]/, '')
+            .trim();
+    }
+
     async _getMangas() {
-        let request = new Request(this.url + '/manga/', this.requestOptions);
-        let pages = await this.fetchDOM(request, 'main div.pagination li:nth-last-child(2) > a');
-        pages = Number(pages[0].pathname.match(/[\w\W]+\/(\d+)\/$/)[1]);
+        const request = new Request(this.url + '/projets/', this.requestOptions);
+        const data = await this.fetchDOM(request, 'a.index-top3-a');
+        const mangas = data
+            .map((element) => {
+                const title = element.querySelector('.index-top3-title');
+                return title
+                    ? {
+                          id: this.getRootRelativeOrAbsoluteLink(element, request.url),
+                          title: this.formatTitle(title.textContent),
+                      }
+                    : undefined;
+            })
+            .filter(Boolean);
+        return mangas.length > 0 ? mangas : this._getMangasFromPages();
+    }
 
-        let data;
-        let mangas = [];
-        for (let page = 0; page <= pages; page++) {
-            request = new Request(this.url + '/manga/page/' + page + '/');
-            data = await this.fetchDOM(request, 'main article div.entry-post > h2 > a');
+    // the paginated list of the series (/manga/page/<n>/), in case the page of the projects shows none
+    async _getMangasFromPages() {
+        const mangas = [];
+        for (let page = 1, run = true; run; page++) {
+            const request = new Request(`${this.url}/manga/page/${page}/`, this.requestOptions);
+            const data = await this.fetchDOM(request, 'main article div.entry-post > h2 > a');
             mangas.push(
-                ...data.map((element) => {
-                    return {
-                        id: this.getRootRelativeOrAbsoluteLink(element.href, this.url),
-                        title: element.text.trim().replace(/^(\[Partenaire\])/, ''),
-                    };
-                }),
+                ...data.map((element) => ({
+                    id: this.getRootRelativeOrAbsoluteLink(element, request.url),
+                    title: this.formatTitle(element.textContent),
+                })),
             );
+            run = data.length > 0;
         }
-
         return mangas;
     }
 
     async _getChapters(manga) {
-        let request = new Request(this.url + manga.id, this.requestOptions);
-        let data = await this.fetchDOM(
-            request,
-            'div.chapter-list div.accordionItem div.name-chapter',
-        );
-        return data.map((element) => {
-            let number = element.querySelector('span.chapter-number').innerText.trim();
-            let title = element.querySelector('span.chapter-name').innerText.trim();
-            title = title.length ? ' - ' + title : title;
-            element = element.querySelector('div.buttons a.btnlel:not([onclick])');
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                title: number + title,
-            };
-        });
+        const request = new Request(new URL(manga.id, this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, '.links-projects li');
+        return data
+            .map((element) => {
+                const number = element.querySelector('.chapter-number');
+                const name = element.querySelector('.chapter-name');
+                const buttons = [...element.querySelectorAll('.btnlel[href]')];
+                // the reader rather than a download
+                const link =
+                    buttons.find((button) =>
+                        new URL(button.getAttribute('href'), request.url).pathname.startsWith(
+                            '/read/',
+                        ),
+                    ) || buttons[0];
+                if (!link) {
+                    return undefined;
+                }
+                const title = [
+                    number ? number.textContent.trim().replace(/^#/, '').trim() : '',
+                    name ? name.textContent.trim() : '',
+                ]
+                    .filter(Boolean)
+                    .join(' - ');
+                return {
+                    id: this.getRootRelativeOrAbsoluteLink(link, request.url),
+                    title,
+                };
+            })
+            .filter(Boolean);
     }
 
     async _getPages(chapter) {
-        let script = `
-            new Promise(resolve => {
-                let result = [];
-                if(window.obj) {
-                    result = obj.images.map(page => [obj.site_url, obj.all_manga_dir, obj.title + '_' + page.manga_id, 'ch_' + page.chapter_number, page.image_name].join('/'));
-                } else {
-                    result = [...document.querySelectorAll('div.current-image img.manga-image')].map(img => img.src);
+        const request = new Request(new URL(chapter.id, this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, '#webtoon a source');
+        const pages = data
+            .map((image) => image.getAttribute('data-src') || image.getAttribute('src'))
+            .filter((link) => link && link.trim())
+            .map((link) => new URL(link.trim(), request.url).href);
+        return pages.length > 0 ? [...new Set(pages)] : this._getPagesFromReader(request);
+    }
+
+    // the reader can also build its images by script, from the data of the chapter (`obj`)
+    async _getPagesFromReader(request) {
+        const script = `
+            new Promise(async (resolve, reject) => {
+                try {
+                    let imagesData = obj.images;
+                    if (!imagesData) {
+                        const response = await fetch(obj.images_url);
+                        imagesData = await response.json();
+                    }
+                    const [, , mangaSlug] = location.pathname.split('/');
+                    resolve(imagesData.map(img => location.origin + '/wp-manga/' + mangaSlug + '_' + img.manga_id + '/ch_' + img.chapter_number + '/' + img.image_name));
+                } catch (error) {
+                    reject(error);
                 }
-                resolve(result);
             });
         `;
-        let request = new Request(this.url + chapter.id, this.requestOptions);
-        let data = await Engine.Request.fetchUI(request, script);
-        return data;
+        return Engine.Request.fetchUI(request, script);
     }
 
     async _getMangaFromURI(uri) {
-        let request = new Request(new URL(uri.href), this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.projet-description > h2');
-        return new Manga(
-            this,
-            uri.pathname,
-            data[0].textContent.trim().replace(/^(\[Partenaire\])/, ''),
-        );
+        // a link to the reader (/read/<slug>/...) or a bare slug leads to the page of the series
+        const path = uri.pathname.split('/').filter(Boolean);
+        let mangaPath = uri.pathname;
+        if (path[0] === 'read' && path.length >= 2) {
+            mangaPath = `/manga/${path[1]}/`;
+        } else if (path.length === 1 && path[0] !== 'manga' && path[0] !== 'projets') {
+            mangaPath = `/manga/${path[0]}/`;
+        }
+        const request = new Request(new URL(mangaPath, this.url), this.requestOptions);
+        const data = await this.fetchDOM(request, '.projet-description h2');
+        return new Manga(this, mangaPath, this.formatTitle(data[0].textContent));
     }
 }

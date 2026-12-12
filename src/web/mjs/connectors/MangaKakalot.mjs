@@ -6,6 +6,6 @@ export default class MangaKakalot extends MangaNel {
         super.id = 'mangakakalot';
         super.label = 'MangaKakalot';
         this.tags = ['manga', 'webtoon', 'english'];
-        this.url = 'https://www.mangakakalot.gg';
+        this.url = 'https://www.mangagoku.com';
     }
 }

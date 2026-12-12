@@ -1,6 +1,21 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * LINEマンガ (manga.line.me), as the LineManga extension of Keiyoushi reads it (src/ja/linemanga of
+ * keiyoushi/extensions-source, 2026-12): the website answers its API only to XMLHttpRequests (or desktop browsers) and
+ * only in Japan (412 elsewhere). The list is read from the genres of the website, the episodes from
+ * /api/book/product_list, and the pages from the script of /book/viewer: the statements of `imgs` give plain images,
+ * those of `portal_pages` scrambled ones with their tile map.
+ */
+
+// the genres of the website (Keiyoushi: CategoryFilter), together they hold every title
+const GENRES = ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', 'ffff'];
+
+// a value at the end of a statement line of the viewer: 'text' or a number
+const QUOTED_VALUE = /'([^']*)'\s*[,;]?\s*$/;
+const NUMBER_VALUE = /(\d+)\s*,?\s*$/;
+
 export default class LineMangaJP extends Connector {
     constructor() {
         super();
@@ -8,62 +23,85 @@ export default class LineMangaJP extends Connector {
         super.label = 'Line Manga (LINEマンガ)';
         this.tags = ['webtoon', 'japanese'];
         this.url = 'https://manga.line.me';
+        this.requestOptions.headers.set('X-Requested-With', 'XMLHttpRequest');
+    }
+
+    async _fetchAPI(path, params) {
+        const uri = new URL('/api/' + path, this.url);
+        Object.entries(params).forEach(([name, value]) => uri.searchParams.set(name, value));
+        const response = await fetch(new Request(uri, this.requestOptions));
+        this._checkResponse(response, uri);
+        return response.json();
+    }
+
+    _checkResponse(response, uri) {
+        if (response.status === 412) {
+            throw new Error('LINE Manga can only be used from Japan!');
+        }
+        if (!response.ok) {
+            throw new Error(
+                `Failed to receive content from "${uri.href}" (status: ${response.status}) - ${response.statusText}`,
+            );
+        }
+    }
+
+    // E... products are bundled volumes, S... and Z... products are periodic episodes
+    _fetchProduct(id) {
+        const params = { product_id: id };
+        if (!id.startsWith('E')) {
+            Object.assign(params, { need_read_info: 1, rows: 1000, is_periodic: 1 });
+        }
+        return this._fetchAPI('book/product_list', params);
     }
 
     async _getMangaFromURI(uri) {
         const id = uri.searchParams.get('id');
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'h1');
-        const title = data[1].textContent.trim();
-        return new Manga(this, id, title);
+        const { result } = await this._fetchProduct(id);
+        return new Manga(this, id, (result.product.series_name || result.product.name).trim());
     }
 
     async _getMangas() {
-        let hasNext = true;
-        let page = 1;
-        let mangas = [];
-        while (hasNext) {
-            const request = new Request(
-                `${this.url}/api/search_product/magazine_list?magazine_id=Z0000001&is_periodic=0&is_original=0&page=${page}`,
-                this.requestOptions,
-            );
-            const response = await this.fetchJSON(request);
-            mangas.push(...response.result.rows);
-            hasNext = response.result.pager.hasNext;
-            page += 1;
+        const mangas = new Map();
+        for (const genre of GENRES) {
+            for (let page = 1, run = true; run; page++) {
+                const data = await this._fetchAPI('genre_list', { genre_id: genre, page });
+                const result = data.result || data;
+                const items = result.rows || result.items || [];
+                items
+                    .filter((item) => !item.is_light_novel && !mangas.has(item.id))
+                    .forEach((item) =>
+                        mangas.set(item.id, { id: item.id, title: item.name.trim() }),
+                    );
+                run = items.length > 0 && Boolean(result.pager && result.pager.hasNext);
+            }
         }
-        return mangas.map((row) => {
-            return {
-                id: row.id,
-                title: row.name,
-            };
-        });
+        return [...mangas.values()];
     }
 
     async _getChapters(manga) {
-        const res = await this.fetchJSON(
-            `${this.url}/api/book/product_list?need_read_info=1&rows=1000&is_periodic=1&product_id=${manga.id}`,
-        );
-        const rows = res.result.rows;
-        return rows.map((row) => {
-            return {
-                id: row.id,
-                title: row.name,
-            };
-        });
+        const { result } = await this._fetchProduct(manga.id);
+        const series = result.product.series_name;
+        const chapters = result.rows.map((row) => ({
+            id: row.id,
+            title: (series ? row.name.replace(series, '').trim() : row.name) || row.name,
+        }));
+        // the episodes come oldest first, the volumes of a bundle newest first
+        return manga.id.startsWith('E') ? chapters : chapters.reverse();
     }
 
     async _getPages(chapter) {
-        const request = new Request(
-            `${this.url}/book/viewer?id=${chapter.id}`,
-            this.requestOptions,
-        );
-        const [images, option] = await Engine.Request.fetchUI(
-            request,
-            '[Object.values(window.imgs || {}), window.OPTION || {}]',
-        );
-        if (option.mediado_token) {
-            const mediadoData = await this._getMediadoData(option);
+        const uri = new URL('/book/viewer', this.url);
+        uri.searchParams.set('id', chapter.id);
+        const response = await fetch(new Request(uri, this.requestOptions));
+        if (response.status === 404) {
+            throw new Error(
+                `The chapter '${chapter.title}' is neither public, nor rented or bought: log in on the website to read it!`,
+            );
+        }
+        this._checkResponse(response, uri);
+        const viewer = this._parseViewer(await response.text());
+        if (viewer.option.mediado_token) {
+            const mediadoData = await this._getMediadoData(viewer.option);
             return mediadoData.images.map((imageData) => {
                 const metaData = mediadoData.metaDataList[imageData.pageNum - 1];
                 return this.createConnectorURI({
@@ -72,15 +110,65 @@ export default class LineMangaJP extends Connector {
                 });
             });
         }
-        if (option.isPortal) {
-            return Object.values(option.portalPages).map((portalPage) =>
-                this.createConnectorURI({ portalPage }),
-            );
+        if (viewer.isPortal) {
+            return viewer.portalPages.map((portalPage) => this.createConnectorURI({ portalPage }));
         }
+        const images = viewer.images.filter((url) => url && !url.includes('inline_ads_banner'));
         if (images.length == 0) {
             throw new Error(`The chapter '${chapter.title}' is neither public, nor purchased!`);
         }
-        return images.map((image) => image.url).filter((url) => !url.includes('inline_ads_banner'));
+        return images;
+    }
+
+    /**
+     * The pages in the script of the viewer (Keiyoushi: parseViewer): one statement a line, in reading order.
+     */
+    _parseViewer(html) {
+        const viewer = { isPortal: false, images: [], portalPages: [], option: {} };
+        const quoted = (line) => {
+            const match = line.match(QUOTED_VALUE);
+            return match ? new URL(match[1].replace(/\\\//g, '/'), this.url).href : '';
+        };
+        const number = (line) => {
+            const match = line.match(NUMBER_VALUE);
+            return match ? parseInt(match[1]) : 0;
+        };
+        let inPortalPage = false;
+        for (const raw of html.split('\n')) {
+            const line = raw.trimStart();
+            const last = viewer.portalPages[viewer.portalPages.length - 1];
+            if (line.startsWith('imgs[')) {
+                inPortalPage = false;
+            } else if (line.startsWith('portal_pages[')) {
+                if (line.includes('.metadata.m[')) {
+                    const match = line.match(QUOTED_VALUE);
+                    if (last && match) {
+                        last.metadata.m.push(match[1]);
+                    }
+                } else {
+                    inPortalPage = true;
+                }
+            } else if (line.startsWith("'url'")) {
+                if (inPortalPage) {
+                    viewer.portalPages.push({
+                        url: quoted(line),
+                        metadata: { hc: 0, bwd: 0, m: [] },
+                    });
+                } else {
+                    viewer.images.push(quoted(line));
+                }
+            } else if (line.startsWith("'hc'") && last) {
+                last.metadata.hc = number(line);
+            } else if (line.startsWith("'bwd'") && last) {
+                last.metadata.bwd = number(line);
+            } else if (line.startsWith('isPortal')) {
+                viewer.isPortal = line.includes('true');
+            } else if (/^mediado_(token|contents_url|contents_file)\s*:/.test(line)) {
+                const match = line.match(QUOTED_VALUE);
+                viewer.option[line.split(/\s*:/)[0]] = match ? match[1].replace(/\\\//g, '/') : '';
+            }
+        }
+        return viewer;
     }
 
     async _handleConnectorURI(payload) {
@@ -233,8 +321,9 @@ export default class LineMangaJP extends Connector {
 }
 
 /**
- * Publus
+ * Publus (the minified code of the viewer, kept as it is)
  */
+/* eslint-disable no-unused-expressions */
 const NFBR = {
     CANVAS_DUMMY1: null,
     CANVAS_DUMMY2: null,

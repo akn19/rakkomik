@@ -1,6 +1,14 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * Zebrack (zebrack-comic.shueisha.co.jp), as HaruNeko reads it (Zebrack.ts; Keiyoushi has no Zebrack extension, its
+ * Manga Million is another service of Shueisha): protobuf answers of api2.zebrack-comic.com, except the back numbers
+ * and the viewer of magazines and the search of gravures, which stay on api.zebrack-comic.com. The list is the search
+ * for every letter and digit. A title holds its chapters and volumes, a magazine its issues, a gravure itself. The
+ * viewers need the device secret that the website keeps in its local storage; a viewer that answers nothing is asked
+ * again for the trial. Images are XOR-ed with their hex `encryptionKey`.
+ */
 export default class Zebrack extends Connector {
     constructor() {
         super();
@@ -8,144 +16,213 @@ export default class Zebrack extends Connector {
         super.label = 'Zebrack (ゼブラック)';
         this.tags = ['manga', 'japanese'];
         this.url = 'https://zebrack-comic.shueisha.co.jp';
-        this.apiURL = 'https://api.zebrack-comic.com';
+        this.apiURL = 'https://api2.zebrack-comic.com/api/';
+        this.oldApiURL = 'https://api.zebrack-comic.com/api/';
         this.protoTypes = '/mjs/connectors/Zebrack.proto';
-
-        this.secretKey = '';
         this.responseRootType = 'Zebrack.Response';
-        this.gravureDetailRootType = 'Zebrack.GravureDetailViewV3';
-        this.magazineDetailRootType = 'Zebrack.MagazineDetailViewV3';
-        this.chapterListRootType = 'Zebrack.TitleChapterListViewV3';
-        this.chapterRootType = 'Zebrack.ChapterViewerViewV3';
-        this.volumeRootType = 'Zebrack.VolumeViewerViewV3';
-        this.gravureRootType = 'Zebrack.GravureViewerViewV3';
+    }
+
+    _fetchProto(path, base, rootType, params = {}) {
+        const uri = new URL(path, base);
+        uri.searchParams.set('os', 'browser');
+        Object.entries(params).forEach(([name, value]) => uri.searchParams.set(name, value));
+        return this.fetchPROTO(new Request(uri, this.requestOptions), this.protoTypes, rootType);
     }
 
     async _getMangaFromURI(uri) {
-        const parts = uri.pathname.split('/');
-        if (parts[1] === 'magazine') {
-            const magazineId = parts[2];
-            const magazineIssueId = parts[4];
-            const data = await this._fetchMagazineDetail(magazineId, magazineIssueId);
-            return new Manga(
-                this,
-                uri.pathname,
-                `${data.magazine.magazineName} ${data.magazine.issueName}`,
+        const [, type, id] = uri.pathname.split('/');
+        if (type === 'magazine') {
+            const { magazine } = await this._fetchProto(
+                'v3/magazine_detail',
+                this.apiURL,
+                'Zebrack.MagazineDetailViewV3',
+                { magazine_id: id },
             );
+            return new Manga(this, '/magazine/' + id, magazine.name.trim());
         }
-        if (parts[1] === 'gravure') {
-            const gravureId = parts[2];
-            const data = await this._fetchGravureDetail(gravureId);
-            return new Manga(this, uri.pathname, data.gravure.name);
+        if (type === 'gravure') {
+            const { gravure } = await this._fetchProto(
+                'v3/gravure_detail',
+                this.apiURL,
+                'Zebrack.GravureDetailViewV3',
+                { gravure_id: id },
+            );
+            return new Manga(this, '/gravure/' + id, gravure.name.trim());
         }
-        const titleId = parts[2];
-        const data = await this._fetchTitleDetail(titleId);
-        return new Manga(this, uri.pathname, data.titleDetailView.titleName);
+        const { titleDetailView } = await this._fetchProto(
+            'browser/title_detail',
+            this.apiURL,
+            this.responseRootType,
+            { title_id: id },
+        );
+        return new Manga(this, '/title/' + id, titleDetailView.titleName.trim());
     }
 
     async _getMangas() {
-        let msg =
-            'This website does not provide a manga list, please copy and paste the URL containing the chapters directly from your browser into HakuNeko.';
-        throw new Error(msg);
+        const mangas = new Map();
+        const add = (id, title) => mangas.has(id) || mangas.set(id, { id, title: title.trim() });
+        for (const character of '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+            // titles and magazines, linked with the scheme of the app (garaku://magazine_detail?magazineId=1)
+            const { mangas: found } = await this._fetchProto(
+                'v3/title_search',
+                this.apiURL,
+                'Zebrack.SearchResultViewV3',
+                { search_order: 'related', keyword: character },
+            );
+            for (const { transitionUrl, mainText } of found || []) {
+                const link = new URL(transitionUrl);
+                const magazine = link.searchParams.get('magazineId');
+                const title = link.searchParams.get('titleId');
+                if (magazine || title) {
+                    add(magazine ? '/magazine/' + magazine : '/title/' + title, mainText);
+                }
+            }
+            const { gravures } = await this._fetchProto(
+                'v3/gravure_search',
+                this.oldApiURL,
+                'Zebrack.GravureListViewV3',
+                { keyword: character, search_order: 'related' },
+            );
+            (gravures || []).forEach(({ id, name }) => add('/gravure/' + id, name));
+        }
+        return [...mangas.values()];
+    }
+
+    _shortTitle(name, manga) {
+        return name.replace(manga.title, '').trim() || name.trim();
     }
 
     async _getChapters(manga) {
-        const parts = manga.id.split('/');
-        let type = parts[3] || 'chapter';
-        if (['magazine', 'gravure'].includes(parts[1])) {
-            type = parts[1];
-        }
-        if (type === 'chapter') {
-            const id = parts[2];
-            const data = await this._fetchChapterList(id);
-            const chapters = [];
-            data.groups.forEach((group) => {
-                chapters.push(...group.chapters);
-            });
-            return chapters.map((chapter) => {
-                return {
-                    id: `chapter/${chapter.titleId}/${chapter.id}`,
-                    title: chapter.mainName,
-                };
-            });
-        }
-
-        if (type === 'volume_list' || type === 'volume') {
-            const id = parts[2];
-            const data = await this._fetchVolumeList(id);
-            const volumes = data.volumeListView.volumes;
-            return volumes.map((volume) => {
-                return {
-                    id: `volume/${volume.titleId}/${volume.volumeId}`,
-                    title: volume.volumeName,
-                };
-            });
-        }
-
+        const [, type, id, , issueId] = manga.id.split('/');
         if (type === 'magazine') {
-            const magazineId = parts[2];
-            const magazineIssueId = parts[4];
-            return [
-                {
-                    id: `magazine/${magazineId}/${magazineIssueId}`,
-                    title: manga.title,
-                },
-            ];
+            // a magazine issue that was added as a manga of its own
+            if (issueId) {
+                return [{ id: `magazine/${id}/${issueId}`, title: manga.title }];
+            }
+            const backnumbers = (year) =>
+                this._fetchProto(
+                    'browser/magazine_backnumbers',
+                    this.oldApiURL,
+                    this.responseRootType,
+                    {
+                        magazine_id: id,
+                        year,
+                    },
+                );
+            const { magazineBacknumberView: years } = await backnumbers('');
+            const chapters = [];
+            for (const year of (years && years.tabs) || []) {
+                const { magazineBacknumberView: view } = await backnumbers(year);
+                chapters.push(
+                    ...((view && view.issues) || []).map((issue) => ({
+                        id: `magazine/${id}/${issue.issueId}`,
+                        title: this._shortTitle(issue.issueName, manga),
+                    })),
+                );
+            }
+            return chapters;
         }
-
         if (type === 'gravure') {
-            return [
-                {
-                    id: manga.id.slice(1),
-                    title: manga.title,
-                },
-            ];
+            return [{ id: `gravure/${id}`, title: manga.title }];
         }
-
-        return [];
+        const { groups } = await this._fetchProto(
+            'v3/title_chapter_list',
+            this.apiURL,
+            'Zebrack.TitleChapterListViewV3',
+            { title_id: id },
+        );
+        const chapters = (groups || [])
+            .flatMap((group) => group.chapters || [])
+            .map((chapter) => ({
+                id: `chapter/${id}/${chapter.id}`,
+                title: this._shortTitle(chapter.mainName, manga),
+            }));
+        const { volumeListView } = await this._fetchProto(
+            'browser/title_volume_list',
+            this.apiURL,
+            this.responseRootType,
+            { title_id: id },
+        );
+        const volumes = ((volumeListView && volumeListView.volumes) || []).map((volume) => ({
+            id: `volume/${id}/${volume.volumeId}`,
+            title: this._shortTitle(volume.volumeName, manga),
+        }));
+        return [...chapters.reverse(), ...volumes.reverse()];
     }
 
     async _getPages(chapter) {
-        const [type, titleId, chapterId] = chapter.id.split('/');
-        const request = new Request(new URL(this.url), this.requestOptions);
-        this.secretKey = await Engine.Request.fetchUI(
-            request,
+        const [type, mangaId, chapterId] = chapter.id.split('/');
+        const secret = await Engine.Request.fetchUI(
+            new Request(new URL(this.url), this.requestOptions),
             'localStorage.getItem("device_secret_key") || ""',
         );
+        let images = [];
         if (type === 'chapter') {
-            const data = await this._fetchChapterViewer(titleId, chapterId);
-            if (data.pages) {
-                return data.pages
-                    .filter((page) => page.image && page.image.imageUrl)
-                    .map((page) => this.createConnectorURI(page.image));
-            }
+            const uri = new URL('v3/chapter_viewer', this.apiURL);
+            const request = new Request(uri, {
+                ...this.requestOptions,
+                method: 'POST',
+                body: new URLSearchParams({
+                    secret,
+                    os: 'browser',
+                    title_id: mangaId,
+                    chapter_id: chapterId,
+                    type: 'normal',
+                }).toString(),
+            });
+            request.headers.set('content-type', 'application/x-www-form-urlencoded');
+            const { pages } = await this.fetchPROTO(
+                request,
+                this.protoTypes,
+                'Zebrack.ChapterViewerViewV3',
+            );
+            images = (pages || []).map((page) => page.image);
         }
         if (type === 'volume') {
-            const data = await this._fetchVolumeViewer(titleId, chapterId);
-            if (data.pages) {
-                return data.pages
-                    .filter((page) => page.image && page.image.imageUrl)
-                    .map((page) => this.createConnectorURI(page.image));
-            }
+            const { pages } = await this._fetchViewer(
+                'v3/manga_volume_viewer',
+                this.apiURL,
+                'Zebrack.VolumeViewerViewV3',
+                { title_id: mangaId, volume_id: chapterId, secret },
+                (data) => data.pages && data.pages.length,
+            );
+            images = (pages || []).map((page) => page.image);
         }
         if (type === 'magazine') {
-            const data = await this._fetchMagazineViewer(titleId, chapterId);
-            if (data.magazineViewerView) {
-                return data.magazineViewerView.images
-                    .filter((image) => image && image.imageUrl)
-                    .map((image) => this.createConnectorURI(image));
-            }
+            const { magazineViewerView } = await this._fetchViewer(
+                'browser/magazine_viewer',
+                this.oldApiURL,
+                this.responseRootType,
+                { magazine_id: mangaId, magazine_issue_id: chapterId, secret },
+                (data) => data.magazineViewerView && data.magazineViewerView.images,
+            );
+            images = (magazineViewerView && magazineViewerView.images) || [];
         }
         if (type === 'gravure') {
-            const data = await this._fetchGravureViewer(titleId);
-            if (data.images) {
-                return data.images.map((image) => image.imageUrl);
-            }
+            const { images: found } = await this._fetchViewer(
+                'v3/gravure_viewer',
+                this.apiURL,
+                'Zebrack.GravureViewerViewV3',
+                { gravure_id: mangaId, secret },
+                (data) => data.images && data.images.length,
+            );
+            images = found || [];
         }
+        images = images.filter((image) => image && image.imageUrl);
+        if (!images.length) {
+            throw new Error(
+                'No image data available, make sure your account is logged in and the chapter is purchased!',
+            );
+        }
+        return images.map((image) => this.createConnectorURI(image));
+    }
 
-        throw new Error(
-            'No image data available, make sure your account is logged in and the chapter is purchased!',
-        );
+    // the viewer, asked again for the trial when it answers nothing (HaruNeko: FetchViewer)
+    async _fetchViewer(path, base, rootType, params, answered) {
+        const data = await this._fetchProto(path, base, rootType, { ...params, is_trial: '0' });
+        return answered(data)
+            ? data
+            : this._fetchProto(path, base, rootType, { ...params, is_trial: '1' });
     }
 
     async _handleConnectorURI(payload) {
@@ -170,97 +247,7 @@ export default class Zebrack extends Connector {
             }
             return s;
         } else {
-            return encrypted;
+            return new Uint8Array(encrypted);
         }
-    }
-
-    async _fetchTitleDetail(titleId) {
-        const uri = new URL('/api/browser/title_detail', this.apiURL);
-        uri.searchParams.set('os', 'browser');
-        uri.searchParams.set('title_id', titleId);
-        const request = new Request(uri, this.requestOptions);
-        return this.fetchPROTO(request, this.protoTypes, this.responseRootType);
-    }
-
-    async _fetchMagazineDetail(magazineId, magazineIssueId) {
-        const uri = new URL('/api/v3/magazine_issue_detail', this.apiURL);
-        uri.searchParams.set('os', 'browser');
-        uri.searchParams.set('magazine_id', magazineId);
-        uri.searchParams.set('magazine_issue_id', magazineIssueId);
-        const request = new Request(uri, this.requestOptions);
-        return this.fetchPROTO(request, this.protoTypes, this.magazineDetailRootType);
-    }
-
-    async _fetchGravureDetail(gravureId) {
-        const uri = new URL('/api/v3/gravure_detail', this.apiURL);
-        uri.searchParams.set('os', 'browser');
-        uri.searchParams.set('gravure_id', gravureId);
-        const request = new Request(uri, this.requestOptions);
-        return this.fetchPROTO(request, this.protoTypes, this.gravureDetailRootType);
-    }
-
-    async _fetchChapterList(id) {
-        const uri = new URL('/api/v3/title_chapter_list', this.apiURL);
-        uri.searchParams.set('os', 'browser');
-        uri.searchParams.set('title_id', id);
-        const request = new Request(uri, this.requestOptions);
-        return this.fetchPROTO(request, this.protoTypes, this.chapterListRootType);
-    }
-
-    async _fetchVolumeList(id) {
-        const uri = new URL('/api/browser/title_volume_list', this.apiURL);
-        uri.searchParams.set('os', 'browser');
-        uri.searchParams.set('title_id', id);
-        const request = new Request(uri, this.requestOptions);
-        return this.fetchPROTO(request, this.protoTypes, this.responseRootType);
-    }
-
-    async _fetchChapterViewer(titleId, chapterId) {
-        const uri = new URL('/api/v3/chapter_viewer', this.apiURL);
-        const params = new URLSearchParams();
-        params.set('secret', this.secretKey);
-        params.set('os', 'browser');
-        params.set('title_id', titleId);
-        params.set('chapter_id', chapterId);
-        params.set('type', 'normal');
-        const request = new Request(uri, {
-            ...this.requestOptions,
-            method: 'POST',
-            body: params.toString(),
-        });
-        request.headers.set('content-type', 'application/x-www-form-urlencoded');
-        return this.fetchPROTO(request, this.protoTypes, this.chapterRootType);
-    }
-
-    async _fetchVolumeViewer(titleId, volumeId) {
-        const uri = new URL('/api/v3/manga_volume_viewer', this.apiURL);
-        uri.searchParams.set('secret', this.secretKey);
-        uri.searchParams.set('is_trial', '0');
-        uri.searchParams.set('os', 'browser');
-        uri.searchParams.set('title_id', titleId);
-        uri.searchParams.set('volume_id', volumeId);
-        const request = new Request(uri, this.requestOptions);
-        return this.fetchPROTO(request, this.protoTypes, this.volumeRootType);
-    }
-
-    async _fetchMagazineViewer(magazineId, magazineIssueId) {
-        const uri = new URL('/api/browser/magazine_viewer', this.apiURL);
-        uri.searchParams.set('secret', this.secretKey);
-        uri.searchParams.set('is_trial', '0');
-        uri.searchParams.set('os', 'browser');
-        uri.searchParams.set('magazine_id', magazineId);
-        uri.searchParams.set('magazine_issue_id', magazineIssueId);
-        const request = new Request(uri, this.requestOptions);
-        return this.fetchPROTO(request, this.protoTypes, this.responseRootType);
-    }
-
-    async _fetchGravureViewer(gravureId) {
-        const uri = new URL('/api/v3/gravure_viewer', this.apiURL);
-        uri.searchParams.set('secret', this.secretKey);
-        uri.searchParams.set('is_trial', '0');
-        uri.searchParams.set('os', 'browser');
-        uri.searchParams.set('gravure_id', gravureId);
-        const request = new Request(uri, this.requestOptions);
-        return this.fetchPROTO(request, this.protoTypes, this.gravureRootType);
     }
 }

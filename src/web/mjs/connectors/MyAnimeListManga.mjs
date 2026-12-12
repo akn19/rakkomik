@@ -25,32 +25,40 @@ export default class MyAnimeListManga extends Connector {
     }
 
     async _getMangaFromURI(uri) {
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'meta[property="og:title"]');
-        let id = uri.pathname.split('/').pop();
-        let title = data[0].content.trim();
-        return new Manga(this, id, title);
+        // the manga is addressed by its path (/store/manga/<id>/<name>), as in the list of the store
+        const request = new Request(uri, this.requestOptions);
+        const [body] = await this.fetchDOM(request, 'body');
+        const heading = body.querySelector('h1.comic-detail-title');
+        const meta = body.querySelector('meta[property="og:title"]');
+        return new Manga(this, uri.pathname, (heading ? heading.textContent : meta.content).trim());
     }
 
     async _getMangas() {
-        let mangaList = [];
-        for (let page = 1, run = true; run; page++) {
+        const mangaList = [];
+        const seen = new Set();
+        for (let page = 1; ; page++) {
             const mangas = await this._getMangasFromPage(page);
-            mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
+            // a page past the end may repeat the last one
+            const fresh = mangas.filter((manga) => !seen.has(manga.id) && seen.add(manga.id));
+            if (!fresh.length) {
+                return mangaList;
+            }
+            mangaList.push(...fresh);
         }
-        return mangaList;
     }
 
     async _getMangasFromPage(page) {
         const uri = new URL('/store/search?p=' + page, this.url);
         const request = new Request(uri, this.requestOptions);
         const data = await this.fetchDOM(request, 'div.items a.item');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.querySelector('span.title').textContent.trim(),
-            };
-        });
+        return data
+            .filter((element) => element.querySelector('span.title'))
+            .map((element) => {
+                return {
+                    id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+                    title: element.querySelector('span.title').textContent.trim(),
+                };
+            });
     }
 
     async _getChapters(manga) {
@@ -77,45 +85,42 @@ export default class MyAnimeListManga extends Connector {
     }
 
     async _getPages(chapter) {
-        //TODO : add support for light novels  : its modified Publus reader
-        const url = new URL(chapter.id, this.url);
-        let request = new Request(url, this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.v-manga-store-viewer');
-        if (data.length === 0) {
-            throw new Error('You must first login to see this page!');
+        // novels open in a modified Publus reader, which is not supported
+        if (/novel_viewer/.test(chapter.id)) {
+            throw new Error('Novels are not supported!');
         }
-        data = JSON.parse(data[0].dataset.state);
-        return data.manuscript.filenames.map((file) => {
-            let uri = new URL(data.manuscript.image_base_url + '/' + file);
-            uri.search = data.manuscript.query_params_part;
-            return this.createConnectorURI({ imageUrl: uri.href, referer: url, mode: 'xor' });
-        });
+        const url = new URL(chapter.id, this.url);
+        const request = new Request(url, this.requestOptions);
+        const data = await this.fetchDOM(request, 'div.v-manga-store-viewer');
+        if (data.length === 0) {
+            throw new Error(
+                'This chapter is not available, you must first login (and own it) to see it!',
+            );
+        }
+        const { manuscript } = JSON.parse(data[0].dataset.state);
+        return manuscript.filenames.map((file) =>
+            this.createConnectorURI({
+                imageUrl: `${manuscript.image_base_url}/${file}?${manuscript.query_params_part}`,
+                mode: 'xor',
+            }),
+        );
     }
 
     async _handleConnectorURI(payload) {
         await this.wait(this.config.throttle.value);
-        //handling modes already in case of future addition of light novels support
-        switch (payload.mode) {
-            case 'xor': {
-                const Xreferal = new URL(payload.referer);
-                let request = new Request(payload.imageUrl, this.requestOptions);
-                request.headers.set('Accept', 'application/json, text/plain, */*');
-                request.headers.set('X-Requested-With', 'XMLHttpRequest');
-                request.headers.set('X-Referral-Path', Xreferal.pathname);
-                request.headers.set('x-origin', this.url);
-                request.headers.set('x-referer', payload.referer);
-                let response = await fetch(request);
-                let data = await response.arrayBuffer();
-                return {
-                    mimeType: response.headers.get('content-type'),
-                    data: this._decryptImage(data),
-                };
-            }
-
-            case 'puzzle': {
-                //
-            }
+        // the images are encrypted: [flag, key size, key..., data XOR key...]
+        const request = new Request(payload.imageUrl, this.requestOptions);
+        request.headers.set('x-referer', new URL(payload.imageUrl).origin);
+        const response = await fetch(request);
+        if (!response.ok) {
+            throw new Error(`Failed to receive the image (status: ${response.status})`);
         }
+        const data = {
+            mimeType: response.headers.get('content-type'),
+            data: this._decryptImage(await response.arrayBuffer()),
+        };
+        this._applyRealMime(data);
+        return data;
     }
 
     _decryptImage(encrypted) {

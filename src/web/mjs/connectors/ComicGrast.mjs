@@ -13,29 +13,40 @@ export default class ComicGrast extends Connector {
     async _getMangaFromURI(uri) {
         const id = uri.pathname;
         const request = new Request(uri, this.requestOptions);
-        const [data] = await this.fetchDOM(request, 'dt.comicTit');
+        const [data] = await this.fetchDOM(request, '.comicTit');
         const title = data.textContent.trim();
         return new Manga(this, id, title);
     }
 
+    // the list pages of /comic/serial/<page> (Keiyoushi: src/ja/comicgrast)
     async _getMangas() {
-        const request = new Request(new URL('/comic/serial', this.url), this.requestOptions);
-        const data = await this.fetchDOM(request, 'ul.comicList a');
-        return data.map((element) => {
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.querySelector('dt p.line-clamp').textContent.trim(),
-            };
-        });
+        const mangas = [];
+        for (let page = 1, next = true; next; page++) {
+            const uri = new URL('/comic/serial/' + page, this.url);
+            const dom = await this.fetchDOM(new Request(uri, this.requestOptions));
+            const items = [...dom.querySelectorAll('ul.comicList > li')];
+            items.forEach((element) => {
+                const link = element.querySelector('a');
+                const title = element.querySelector('dl > dt > p.line-clamp, dt p.line-clamp');
+                if (link && title) {
+                    mangas.push({
+                        id: this.getRootRelativeOrAbsoluteLink(link, this.url),
+                        title: title.textContent.trim(),
+                    });
+                }
+            });
+            next = items.length > 0 && !!dom.querySelector('.pageList li.next');
+        }
+        return mangas;
     }
 
     async _getChapters(manga) {
         const request = new Request(new URL(manga.id, this.url), this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.comicSerialList article a');
+        const data = await this.fetchDOM(request, '.comicSerialList article a[href]');
         return data.map((element) => {
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.querySelector('span.storyTitle').textContent.trim(),
+                title: element.querySelector('.storyTitle').textContent.trim(),
             };
         });
     }
@@ -53,9 +64,12 @@ export default class ComicGrast extends Connector {
 
     async _handleConnectorURI(payload) {
         const uri = new URL(
-            `/img/serial-comic/${payload.data.serial_comic_id}/${payload.data.story_number}/content/${payload.content.name}?t=${payload.data.story_updated_at}`,
+            `/img/serial-comic/${payload.data.serial_comic_id}/${payload.data.story_number}/content/${payload.content.name}`,
             this.url,
         );
+        if (payload.data.story_updated_at) {
+            uri.searchParams.set('t', payload.data.story_updated_at);
+        }
         const image = await this._loadImage(uri.href);
         const size = Math.max(image.width, image.height) / payload.content.size;
         const canvas = this._unscramble(image, size, payload.content.seed);
@@ -71,9 +85,12 @@ export default class ComicGrast extends Connector {
 
     async _fetchComicContent(comicData) {
         const uri = new URL(
-            `/img/serial-comic/${comicData.serial_comic_id}/${comicData.story_number}/content/index.json?t=${comicData.story_updated_at}`,
+            `/img/serial-comic/${comicData.serial_comic_id}/${comicData.story_number}/content/index.json`,
             this.url,
         );
+        if (comicData.story_updated_at) {
+            uri.searchParams.set('t', comicData.story_updated_at);
+        }
         const request = new Request(uri, this.requestOptions);
         return this.fetchJSON(request);
     }

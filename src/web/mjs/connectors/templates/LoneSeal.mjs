@@ -143,6 +143,10 @@ export default class LoneSeal extends Connector {
     }
 
     async _getPages(chapter) {
+        // the images are asked for as the reader of the website asks for them, with its origin as Referer (as the
+        // extension of Keiyoushi does): without it an image came back as a page of 404; the domain can change, so the
+        // Referer is set here and not in the constructor
+        this.requestOptions.headers.set('x-referer', this.url + '/');
         const data = await this.fetchJSON(
             new Request(
                 new URL(`series/comic/${chapter.manga.id}/chapter/${chapter.id}`, this.api),

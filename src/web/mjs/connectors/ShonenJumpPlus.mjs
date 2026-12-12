@@ -7,6 +7,18 @@ export default class ShonenJumpPlus extends CoreView {
         super.label = '少年ジャンプ＋ (Shonen Jump +)';
         this.tags = ['manga', 'japanese'];
         this.url = 'https://shonenjumpplus.com';
+        // the lists of the website: the series, the one-shots and the finished series (as Keiyoushi reads them)
+        this.path = ['/series', '/series/oneshot', '/series/finished'];
+        this.queryManga = 'ul.series-list li a';
+        this.queryMangaTitle = 'h2.series-list-title';
+    }
+
+    async _getMangas() {
+        // a series can be in more than one list
+        const mangas = await super._getMangas();
+        return mangas.filter(
+            (manga, index) => index === mangas.findIndex((other) => other.id === manga.id),
+        );
     }
 
     async _getChapters(manga) {

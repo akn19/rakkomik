@@ -14,33 +14,39 @@ export default class MaviManga extends Connector {
         let request = new Request(uri, this.requestOptions);
         let data = await this.fetchDOM(request, 'span.mangasc-title');
         let id = uri.pathname;
-        let title = data[0].textContent;
+        let title = data[0].textContent.trim();
         return new Manga(this, id, title);
     }
 
     async _getMangas() {
-        let request = new Request(new URL('/manga-listesi/', this.url), this.requestOptions);
-        let pages = await this.fetchDOM(request, 'div.navigation li:nth-last-child(1) > a');
-        pages = Number(pages[0].pathname.match(/\/(\d+)\/$/)[1]);
-
-        let mangas = [];
-        for (let page = 0; page <= pages; page++) {
-            request = new Request(
-                new URL('/manga-listesi/sayfa/' + page, this.url),
-                this.requestOptions,
-            );
-            let data = await this.fetchDOM(request, 'ul.manga-list li a');
-            mangas.push(
-                ...data.map((element) => {
-                    return {
-                        id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                        title: element.text.trim(),
-                    };
-                }),
-            );
+        const mangaList = [];
+        for (let page = 1, run = true; run; page++) {
+            const mangas = await this._getMangasFromPage(page);
+            // a page after the last one may repeat the last page instead of being empty
+            const last = mangaList[mangaList.length - 1];
+            if (mangas.length > 0 && (!last || last.id !== mangas[mangas.length - 1].id)) {
+                mangaList.push(...mangas);
+            } else {
+                run = false;
+            }
         }
+        return mangaList.filter(
+            (manga, index) => mangaList.findIndex((other) => other.id === manga.id) === index,
+        );
+    }
 
-        return mangas;
+    async _getMangasFromPage(page) {
+        const request = new Request(
+            new URL(`/manga-listesi/sayfa/${page}/`, this.url),
+            this.requestOptions,
+        );
+        const data = await this.fetchDOM(request, 'ul.manga-list li a');
+        return data.map((element) => {
+            return {
+                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
+                title: element.text.trim(),
+            };
+        });
     }
 
     async _getChapters(manga) {
@@ -58,6 +64,8 @@ export default class MaviManga extends Connector {
     async _getPages(chapter) {
         let request = new Request(new URL(chapter.id, this.url), this.requestOptions);
         let data = await this.fetchDOM(request, 'div.viewer-cnt div#all source.img-responsive');
-        return data.map((element) => this.getAbsolutePath(element.dataset.src, this.url));
+        return data.map((element) =>
+            this.getAbsolutePath(element.dataset.src || element.getAttribute('src'), request.url),
+        );
     }
 }

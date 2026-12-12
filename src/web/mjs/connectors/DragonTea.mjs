@@ -7,5 +7,6 @@ export default class DragonTea extends WordPressMadara {
         super.label = 'Dragon Tea Scans';
         this.tags = ['webtoon', 'english'];
         this.url = 'https://dragontea.ink';
+        this.chapterMode = 'ajax';
     }
 }

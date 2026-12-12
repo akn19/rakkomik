@@ -7,5 +7,8 @@ export default class LilyManga extends WordPressMadara {
         super.label = 'Lily Manga';
         this.tags = ['manga', 'english'];
         this.url = 'https://lilymanga.net';
+        this.listMode = 'archive';
+        this.mangaSubString = 'gl';
+        this.chapterMode = 'ajax';
     }
 }

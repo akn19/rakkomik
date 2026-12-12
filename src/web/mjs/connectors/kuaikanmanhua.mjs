@@ -1,6 +1,11 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * Kuaikanmanhua, as the extension of Keiyoushi (src/zh/kuaikanmanhua) and HaruNeko read it: the list from the pages of
+ * /tag/0, the chapters and the images from the Nuxt state of a page (`__NUXT__`, a script that only a browser can run,
+ * hence the window). The images of a chapter are on /webs/comic-next/<id> now, the chapter stays /web/comic/<id>.
+ */
 export default class Kuaikanmanhua extends Connector {
     constructor() {
         super();
@@ -9,24 +14,23 @@ export default class Kuaikanmanhua extends Connector {
         this.tags = ['manga', 'chinese'];
         this.url = 'https://www.kuaikanmanhua.com';
         this.list = '/tag/0';
-        this.requestOptions.headers.set(
-            'x-user-agent',
-            'Mozilla/5.0 (iPhone; CPU iPhone OS 11_0 like Mac OS X) AppleWebKit/604.1.38 (KHTML, like Gecko) Version/11.0 Mobile/15A372 Safari/604.1',
-        );
     }
 
     canHandleURI(uri) {
-        return /^https?:\/\/(m\.|www\.)?kuaikanmanhua\.com\/(mobile|web\/topic)\/\d+/.test(
-            uri.hostname,
-        );
+        return /^https?:\/\/(?:m\.|www\.)?kuaikanmanhua\.com$/.test(uri.origin);
     }
 
+    // `/web/topic/<id>` of the website, or `/mobile/<id>/...` of its mobile one (Keiyoushi)
     async _getMangaFromURI(uri) {
-        let request = new Request(uri, this.requestOptions);
-        let data = await this.fetchDOM(request, 'head title');
-        let id = uri.pathname;
-        let title = data[0].text.split('|')[0].trim();
-        return new Manga(this, id, title);
+        const mobile = uri.pathname.match(/^\/mobile\/(\d+)/);
+        const id = mobile ? `/web/topic/${mobile[1]}` : uri.pathname;
+        const request = new Request(new URL(id, this.url), this.requestOptions);
+        const dom = await this.fetchDOM(request);
+        const heading = dom.querySelector('div.TopicList h3.title');
+        const title = heading
+            ? heading.textContent
+            : dom.querySelector('head title').textContent.split('|')[0];
+        return new Manga(this, id, title.trim());
     }
 
     async _getMangas() {
@@ -54,45 +58,29 @@ export default class Kuaikanmanhua extends Connector {
     }
 
     async _getChapters(manga) {
-        const chapterList = await this.resolveChapterList(manga);
-        if (chapterList.length < 1) console.error('No chapters found !', this);
-        return chapterList;
-    }
-
-    async resolveChapterList(manga) {
         const script = `
             new Promise(resolve => {
-            	  let pages = [];
-	            	  try {
-		                pages = __NUXT__.data[0].comics.map( comic => {
-		                    return {
-		                        id : '/web/comic/'+comic.id,
-		                        title: comic.title.trim()
-		                    };
-		                }).reverse();
-            	  } catch(error) {
-		                pages = __NUXT__.data[0].comicList.map( comic => {
-		                    return {
-		                        id : '/web/comic/'+comic.id,
-		                        title: comic.title.trim()
-		                    };
-		                }).reverse();
-            	  }
-
-                resolve(pages);
+                const data = __NUXT__.data[0];
+                resolve((data.comicList || data.comics).map(comic => ({
+                    id: '/web/comic/' + comic.id,
+                    title: comic.title.trim(),
+                })).reverse());
             });
-            `;
-        const request = new Request(this.url + manga.id, this.requestOptions);
-        return await Engine.Request.fetchUI(request, script);
+        `;
+        const request = new Request(new URL(manga.id, this.url), this.requestOptions);
+        return Engine.Request.fetchUI(request, script);
     }
 
     async _getPages(chapter) {
+        // the larger image where there is one (Keiyoushi)
         const script = `
-        new Promise(resolve => {
-            resolve( __NUXT__.data[0].comicInfo.comic_images.map(img => img.url));
-        });
+            new Promise(resolve => {
+                const data = __NUXT__.data[0];
+                const info = data.res ? data.res.data.comic_info : data.comicInfo;
+                resolve((info.comic_images || info.comicImages).map(image => image.url1280 || image.url));
+            });
         `;
-        const request = new Request(this.url + chapter.id, this.requestOptions);
-        return await Engine.Request.fetchUI(request, script);
+        const uri = new URL(chapter.id.replace('/web/comic/', '/webs/comic-next/'), this.url);
+        return Engine.Request.fetchUI(new Request(uri, this.requestOptions), script);
     }
 }

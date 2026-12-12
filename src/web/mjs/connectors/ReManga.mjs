@@ -1,6 +1,10 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+/*
+ * ReManga as HaruNeko reads it (Keiyoushi has no extension for it): the version 2 of the API, which answers the list,
+ * the chapters of a branch and the pictures of a chapter page by page until a page is empty.
+ */
 export default class ReManga extends Connector {
     constructor() {
         super();
@@ -8,109 +12,66 @@ export default class ReManga extends Connector {
         super.label = 'ReManga';
         this.tags = ['manga', 'webtoon', 'russian'];
         this.url = 'https://remanga.org';
-        this.api = 'https://api.remanga.org';
-        this.requestOptions.headers.set('x-referer', this.url);
+        this.api = 'https://api.remanga.org/api/v2/';
+        this.requestOptions.headers.set('x-referer', this.url + '/');
+    }
+
+    async _fetchAPI(endpoint) {
+        const request = new Request(new URL(endpoint, this.api), this.requestOptions);
+        request.headers.set('accept', 'application/json');
+        return this.fetchJSON(request, 3);
     }
 
     async _getMangaFromURI(uri) {
-        uri.searchParams.delete('subpath');
-        const slug = uri.pathname.split('/').pop();
-
-        const request = new Request(new URL('/api/titles/' + slug, this.api), this.requestOptions);
-        const { content } = await this.fetchJSON(request, 3);
-
-        return new Manga(this, content.dir, content.en_name || content.another_name);
+        // https://remanga.org/manga/<dir>/main
+        const dir = uri.pathname.split('/').filter(Boolean)[1];
+        const manga = await this._fetchAPI(`titles/${dir}/`);
+        return new Manga(this, manga.dir, (manga.main_name || manga.secondary_name).trim());
     }
 
     async _getMangas() {
-        let mangaList = [];
-
-        for (let page = 0; page <= 100; page++) {
-            const mangas = await this._getMangasFromPage(page);
+        const mangaList = [];
+        for (let page = 1, run = true; run; page++) {
+            const { results } = await this._fetchAPI(
+                `search/catalog/?count=30&ordering=score&page=${page}`,
+            );
+            const mangas = (results || []).map((item) => ({
+                id: item.dir,
+                title: (item.main_name || item.secondary_name).trim(),
+            }));
             mangaList.push(...mangas);
+            run = mangas.length > 0;
+            await this.wait(500);
         }
-
         return mangaList;
     }
 
-    async _getMangasFromPage(page) {
-        const requestUrl = new URL('/api/search/catalog/', this.api);
-
-        requestUrl.searchParams.set('ordering', '-rating');
-        requestUrl.searchParams.set('count', '30');
-        requestUrl.searchParams.set('page', page || '1');
-
-        const request = new Request(requestUrl, this.requestOptions);
-        const { content } = await this.fetchJSON(request);
-
-        return content.map((item) => {
-            return {
-                id: item.dir,
-                title: item.en_name || item.rus_name,
-            };
-        });
-    }
-
     async _getChapters(manga) {
-        const request = new Request(
-            new URL('/api/titles/' + manga.id, this.api),
-            this.requestOptions,
-        );
-        const { content } = await this.fetchJSON(request, 3);
-
-        const branch = content.branches[0];
-        const pagesCount =
-            content.count_chapters > 60 ? Math.trunc(content.count_chapters / 60) + 1 : 1;
-
-        let chapters = [];
-        for (let i = 1; i <= pagesCount; i++) {
-            const tmp = await this._getChaptersFromPage(branch.id, i);
-            chapters.push(...tmp);
+        const { branches } = await this._fetchAPI(`titles/${manga.id}/`);
+        if (!branches || branches.length === 0) {
+            return [];
         }
-        return chapters;
-    }
-
-    async _getChaptersFromPage(branchId, page) {
-        const requestUrl = new URL('/api/titles/chapters/', this.api);
-
-        requestUrl.searchParams.set('branch_id', branchId);
-        requestUrl.searchParams.set('count', '80');
-        requestUrl.searchParams.set('ordering', '-index');
-        requestUrl.searchParams.set('user_data', '1');
-        requestUrl.searchParams.set('page', page || '1');
-
-        const request = new Request(requestUrl, this.requestOptions);
-        const data = await this.fetchJSON(request);
-
-        const filterPaidChapters = data.content.filter((item) => !item.is_paid && !item.is_bought);
-
-        return filterPaidChapters.map((item) => {
-            return {
-                id: item.id,
-                title: `Vol. ${item.tome} Ch. ${item.chapter} ${item.name || item.name.length > 0 ? `- ${item.name}` : ''}`.trim(),
-            };
-        });
+        const chapterList = [];
+        for (let page = 1, run = true; run; page++) {
+            const { results } = await this._fetchAPI(
+                `titles/chapters/?branch_id=${branches[0].id}&ordering=-index&page=${page}`,
+            );
+            // the chapters that must be bought first cannot be read
+            const chapters = (results || []).filter((item) => !item.is_paid || item.is_bought);
+            chapterList.push(
+                ...chapters.map((item) => ({
+                    id: item.id,
+                    title: `Vol. ${item.tome} Ch. ${item.chapter}${item.name ? ' - ' + item.name : ''}`,
+                })),
+            );
+            run = results && results.length > 0;
+        }
+        return chapterList;
     }
 
     async _getPages(chapter) {
-        const request = new Request(
-            new URL(`/api/titles/chapters/${chapter.id}`, this.api),
-            this.requestOptions,
-        );
-        const { content } = await this.fetchJSON(request, 3);
-
-        let pages = [];
-        for (let i = 0; i < content.pages.length; i++) {
-            const page = content.pages[i];
-            if (Array.isArray(page)) {
-                for (let j = 0; j < page.length; j++) {
-                    pages.push(page[j].link);
-                }
-            } else {
-                pages.push(page.link);
-            }
-        }
-
-        return pages.map((page) => this.createConnectorURI(page));
+        const { pages } = await this._fetchAPI(`titles/chapters/${chapter.id}/`);
+        // a page of a webtoon comes in parts (an array of pictures)
+        return pages.flat().map((page) => this.createConnectorURI(page.link));
     }
 }

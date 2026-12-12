@@ -1,6 +1,9 @@
 import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 
+// the API gives at most this many series in a page, a shorter page is the last one (its page counts are wrong)
+const pageSize = 20;
+
 export default class UzayManga extends Connector {
     constructor() {
         super();
@@ -8,70 +11,102 @@ export default class UzayManga extends Connector {
         super.label = 'Uzay Manga';
         this.tags = ['webtoon', 'turkish', 'scanlation'];
         this.url = 'https://uzaymanga.com';
-        this.requestOptions.headers.set('x-referer', this.url);
+        // the images are not on the website, but on a CDN
+        this.cdnUrl = 'https://cdn-u.efsanelerden.men';
+        this.requestOptions.headers.set('x-referer', this.url + '/');
     }
 
     async _getMangaFromURI(uri) {
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.content-details h1');
-        const id = uri.pathname;
-        const title = data[0].textContent.trim();
-        return new Manga(this, id, title);
+        const slug = uri.pathname.split('/').filter(Boolean)[1];
+        const id = '/manga/' + slug;
+        const { data, root } = await this._fetchSvelteData(id);
+        return new Manga(this, id, this._get(data, this._get(data, root, 'series'), 'name'));
     }
 
     async _getMangas() {
-        let mangaList = [];
+        const mangaList = [];
         for (let page = 1, run = true; run; page++) {
+            if (page > 1) {
+                // the website allows about three requests a second
+                await this.wait(350);
+            }
             const mangas = await this._getMangasFromPage(page);
-            mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
+            mangaList.push(...mangas);
+            run = mangas.length >= pageSize;
         }
         return mangaList;
     }
 
     async _getMangasFromPage(page) {
-        const uri = new URL(this.url);
-        uri.searchParams.set('page', page);
-        const request = new Request(uri, this.requestOptions);
-        const data = await this.fetchDOM(request, 'div.overflow-hidden.grid.grid-cols-1 > div > a');
-        return data.map((element) => {
+        const { data, root } = await this._fetchSvelteData('/manga', { page, sort: 'name' });
+        return (this._get(data, root, 'series') || []).map((index) => {
+            const series = data[index];
             return {
-                id: this.getRootRelativeOrAbsoluteLink(element, this.url),
-                title: element.text.trim(),
+                id: '/manga/' + this._get(data, series, 'slug'),
+                title: this._get(data, series, 'name'),
             };
         });
     }
 
     async _getChapters(manga) {
-        let request = new Request(new URL(manga.id, this.url), this.requestOptions);
-        let data = await this.fetchDOM(request, 'div.list-episode a');
-        return data.map((chapter) => {
+        const { data, root } = await this._fetchSvelteData(manga.id);
+        const series = this._get(data, root, 'series');
+        const slug = this._get(data, series, 'slug');
+        return (this._get(data, series, 'SeriesEpisode') || []).map((index) => {
+            const episode = data[index];
+            const name = this._get(data, episode, 'name');
+            const order = this._get(data, episode, 'order');
+            const number = order !== undefined && order !== null ? String(order) : '';
+            let title = number ? 'Bölüm ' + number : '';
+            if (name && String(name) !== number) {
+                title += (title ? ' - ' : '') + name;
+            }
             return {
-                id: chapter.pathname,
-                title: chapter.querySelector('.chapternum').textContent.trim(),
+                id: `/manga/${slug}/${this._get(data, episode, 'slug')}`,
+                title: title || 'Bölüm',
             };
         });
     }
 
     async _getPages(chapter) {
-        const script = `
-            new Promise(resolve => {
-                let element = undefined;
-                for (const el of __next_f) {
-                    if (el[1] && el[1].includes('[{"path":')) {
-                        element = el[1];
-                        break;
-                    }
+        const { data, root } = await this._fetchSvelteData(chapter.id);
+        const episode = this._get(data, root, 'episode');
+        return (this._get(data, episode, 'images') || [])
+            .map((index) => data[index])
+            .filter((path) => typeof path === 'string')
+            .map((path) => {
+                if (/^https?:/.test(path)) {
+                    return path;
                 }
-                element ? resolve(element): reject();
+                return this.cdnUrl + '/' + path.replace(/^\/+/, '');
             });
-    	  `;
+    }
 
-        const uri = new URL(chapter.id, this.url);
-        const request = new Request(uri.href, this.requestOptions);
-        const data = await Engine.Request.fetchUI(request, script);
-        const jsonString = data.match(/(\[{"path":.*}\])}}/)[1];
-        return JSON.parse(jsonString).map(
-            (image) => 'https://cdn1.uzaymanga.com/upload/series/' + image.path,
-        );
+    /**
+     * The data of a page of the SvelteKit website: the flat array of its last data node (devalue), where the values of
+     * an object or an array are the indices of other entries, and the root object at index 0.
+     */
+    async _fetchSvelteData(path, parameters) {
+        const uri = new URL(path.replace(/\/+$/, '') + '/__data.json', this.url);
+        for (const [key, value] of Object.entries(parameters || {})) {
+            uri.searchParams.set(key, value);
+        }
+        uri.searchParams.set('x-sveltekit-invalidated', '001');
+        const request = new Request(uri, this.requestOptions);
+        request.headers.set('accept', 'application/json');
+        const json = await this.fetchJSON(request);
+        const node = (json.nodes || []).filter((node) => node && node.type === 'data').pop();
+        if (!node || !node.data) {
+            throw new Error(`No data was found at "${uri.href}"!`);
+        }
+        return { data: node.data, root: node.data[0] };
+    }
+
+    /**
+     * The value of the property of an object of the flat data, resolved from its index.
+     */
+    _get(data, node, key) {
+        const index = node ? node[key] : undefined;
+        return typeof index === 'number' && index >= 0 ? data[index] : undefined;
     }
 }

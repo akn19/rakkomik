@@ -27,7 +27,8 @@ export default class GManga extends Connector {
             oneshot: { value: null },
             story_status: { include: [], exclude: [] },
             translation_status: { include: [], exclude: ['3'] },
-            categories: { include: [], exclude: [] },
+            // the website always sends a null among the included categories
+            categories: { include: [null], exclude: [] },
             chapters: { min: '', max: '' },
             dates: { start: null, end: null },
             page: 0,
@@ -47,7 +48,11 @@ export default class GManga extends Connector {
         let mangaList = [];
         for (let page = 1, run = true; run; page++) {
             let mangas = await this._getMangasFromPage(page);
-            mangas.length > 0 ? mangaList.push(...mangas) : (run = false);
+            if (mangas.length > 0) {
+                mangaList.push(...mangas);
+            } else {
+                run = false;
+            }
         }
         return mangaList;
     }
@@ -56,8 +61,7 @@ export default class GManga extends Connector {
         this._setMangaRequestOptions(page);
         let request = new Request(new URL('/api/mangas/search', this.apiurl), this.requestOptions);
         this._clearRequestOptions();
-        let data = await this.fetchJSON(request);
-        data = data['iv'] ? await this._haqiqa(data.data) : data;
+        let data = await this._decrypted(await this.fetchJSON(request));
         data = data.mangas || [];
         return data.map((manga) => {
             return {
@@ -119,20 +123,25 @@ export default class GManga extends Connector {
     }
 
     async _handleConnectorURI(payload) {
-        /*
-         * TODO: only perform requests when from download manager
-         * or when from browser for preview and selected chapter matches
-         */
-        let uri = new URL(payload, this.url);
-        // See: https://gmanga.me/assets/javascripts/main_v38.js
-        let lease = (parseInt(Date.now() / 1000) + 120).toString(36);
-        uri.searchParams.set('ak3', lease);
-        let data = await super._handleConnectorURI(uri.href);
-        if (data.mimeType === 'text/html') {
-            return super._handleConnectorURI(uri.href.replace('/hq', '/mq'));
-        } else {
-            return data;
+        // an image that is not in high quality may still be in medium or low quality
+        for (const quality of ['/hq', '/mq', '/lq']) {
+            const data = await super._handleConnectorURI(
+                new URL(payload.replace('/hq', quality), this.url).href,
+            );
+            if (data.mimeType.startsWith('image/') || quality === '/lq') {
+                return data;
+            }
         }
+    }
+
+    /**
+     * The data of an answer of the API, which may be encrypted (`<data>|…|<iv>|<key>`) and packed (columns and rows).
+     */
+    async _decrypted(data) {
+        if (data && (data['iv'] || (typeof data.data === 'string' && data.data.includes('|')))) {
+            data = await this._haqiqa(data.data);
+        }
+        return data && data['isCompact'] ? this._unpack(data) : data;
     }
 
     _setMangaRequestOptions(page) {
@@ -223,7 +232,8 @@ export default class GManga extends Connector {
             return (
                 n.forEach(
                     function (t) {
-                        ((o[t] = this._unpack(r[i], e + 1)), (i += 1));
+                        o[t] = this._unpack(r[i], e + 1);
+                        i += 1;
                     }.bind(this),
                 ),
                 o
@@ -235,10 +245,11 @@ export default class GManga extends Connector {
                 r.forEach(function (t) {
                     var e = {},
                         r = 0;
-                    (n.forEach(function (n) {
-                        ((e[n] = t[r]), (r += 1));
-                    }),
-                        o.push(e));
+                    n.forEach(function (n) {
+                        e[n] = t[r];
+                        r += 1;
+                    });
+                    o.push(e);
                 }),
                 o
             );
