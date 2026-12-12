@@ -63,6 +63,11 @@ export function detectChallengeInPage(doc = globalThis.document) {
             ? { redirection: 'interactive', detector: 'ddos-guard-captcha' }
             : { redirection: 'automatic', detector: 'ddos-guard' };
     }
+    // the check of WordPress.com ("Checking your browser..."): its script works out a proof of work and loads the page
+    // again; a browser that it takes for an automated one gets boxes to tick, which the shown window lets the visitor do
+    if (has('script[src*="/__challenge/challenge.js"]')) {
+        return { redirection: 'automatic', detector: 'wpcom-hashcash' };
+    }
     // captcha gates of specific websites
     if (has('form#formVerify[action*="/Special/AreYouHuman"]')) {
         return { redirection: 'interactive', detector: 'readcomiconline-captcha' };

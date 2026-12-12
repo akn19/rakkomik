@@ -99,6 +99,15 @@ describe('detectChallengeInPage', () => {
         ],
         ['a DDoS-Guard check', { title: 'DDOS-GUARD' }, 'automatic', 'ddos-guard'],
         [
+            'the check of WordPress.com',
+            {
+                title: 'Checking your browser...',
+                elements: { 'script[src*="/__challenge/challenge.js"]': '' },
+            },
+            'automatic',
+            'wpcom-hashcash',
+        ],
+        [
             'a DDoS-Guard captcha',
             { title: 'DDOS-GUARD', elements: { '#h-captcha': '' } },
             'interactive',
