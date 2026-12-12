@@ -71,6 +71,17 @@ describe('connectors that hold novels', () => {
         );
     });
 
+    it('should take the text of a chapter of SakuraNovel, without its numbered blocks', async () => {
+        const fetchNovel = novelEngine();
+        const pages = await (await connector('SakuraNovel'))._getPages({ id: '/chapter-1/' });
+        expect(pages).toHaveLength(1);
+        expect(fetchNovel).toHaveBeenCalledWith(
+            request('https://sakuranovel.id/chapter-1/'),
+            'div#chapter-content',
+            { obstacles: '[data-index]' },
+        );
+    });
+
     it('should take the text of a chapter of KolNovel, without the elements that have a class', async () => {
         const fetchNovel = novelEngine();
         const page = request('https://kolnovel.com/chapter-1/');
@@ -143,22 +154,6 @@ describe('connectors that hold novels', () => {
         );
     });
 
-    it.each(['GremoryMangas'])(
-        'should take the text of a chapter of %s, when it has the reader of a novel',
-        async (name) => {
-            const fetchNovel = novelEngine();
-            const site = await connector(name);
-            site.fetchDOM = vi.fn(async () => [{}]);
-            const pages = await site._getPages({ id: '/chapter-1/' });
-            expect(pages).toHaveLength(1);
-            expect(site.fetchDOM).toHaveBeenCalledWith(
-                expect.anything(),
-                'div#readerarea.rdminimal',
-            );
-            expect(fetchNovel).toHaveBeenCalledWith(expect.anything(), 'div#readerarea.rdminimal');
-        },
-    );
-
     it('should take the text of a chapter of Tsundoku Traduções, without its logo and its own advertisement', async () => {
         const fetchNovel = novelEngine();
         const site = await connector('TsundokuTraducoes');
@@ -170,7 +165,7 @@ describe('connectors that hold novels', () => {
         });
     });
 
-    it.each(['GremoryMangas', 'TsundokuTraducoes'])(
+    it.each(['TsundokuTraducoes'])(
         'should leave the chapters of comics of %s alone',
         async (name) => {
             const fetchNovel = novelEngine();

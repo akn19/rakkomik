@@ -1,4 +1,4 @@
-import Manga9 from './Manga9.mjs';
+import Manga9 from './templates/Manga9.mjs';
 
 export default class Mangarawto extends Manga9 {
     constructor() {

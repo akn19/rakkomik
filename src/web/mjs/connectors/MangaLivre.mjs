@@ -1,4 +1,4 @@
-import Leitor from './Leitor.mjs';
+import Leitor from './templates/Leitor.mjs';
 
 export default class MangaLivre extends Leitor {
     constructor() {

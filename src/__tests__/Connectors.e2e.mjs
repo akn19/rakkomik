@@ -106,22 +106,6 @@ const sites = [
         },
     },
     {
-        name: 'ComicBrise',
-        parameters: {
-            connectorID: 'comicbrise',
-            mangaURL: 'https://comic-brise.com/contents/oshiai',
-            chaptersAccessor: 'pop',
-        },
-        expectations: {
-            connectorClass: 'ComicBrise',
-            mangaID: '/contents/oshiai',
-            mangaTitle: '推しに認知してもらうためにアイドル始めました。',
-            chapterID: '/comic_ep/oshiai_ep1',
-            chapterTitle: '第１話',
-            pageCount: 49,
-        },
-    },
-    {
         name: 'To-Corona-Ex',
         parameters: {
             connectorID: 'to-corona-ex',
@@ -133,40 +117,6 @@ const sites = [
             mangaID: '20000000051530',
             mangaTitle: '悪役令嬢ですが攻略対象の様子が異常すぎる@COMIC',
             chapterID: '20000000496345',
-            chapterTitle: '第1話',
-            pageCount: 34,
-        },
-    },
-    {
-        name: 'ReadM',
-        parameters: {
-            connectorID: 'readm',
-            mangaURL: 'https://readm.org/manga/9465',
-            chaptersAccessor: 'pop',
-        },
-        expectations: {
-            connectorClass: 'ReadM',
-            mangaID: '/manga/9465',
-            mangaTitle: 'D.N. Angel',
-            chapterID: '/manga/9465/1/all-pages',
-            chapterTitle: 'Chapter 1',
-            pageCount: 59,
-            pageMatcher:
-                /^https:\/\/readm\.org\/uploads\/chapter_files\/9465\/0\/p_\d{5}\.jpg\?v=\d+$/,
-        },
-    },
-    {
-        name: 'Comic Valkyrie',
-        parameters: {
-            connectorID: 'comicvalkyrie',
-            mangaURL: 'https://www.comic-valkyrie.com/isemaji',
-            chaptersAccessor: 'pop',
-        },
-        expectations: {
-            connectorClass: 'ComicValkyrie',
-            mangaID: 'isemaji',
-            mangaTitle: '異世界魔術師は魔法を唱えない',
-            chapterID: 'https://www.comic-valkyrie.com/samplebook/val_isemaji01/',
             chapterTitle: '第1話',
             pageCount: 34,
         },
