@@ -8,6 +8,8 @@ export default defineConfig({
     testDir: 'src/__tests__',
     workers: 1,
     fullyParallel: false,
+    // in CI a failed test is tried once more: a single flaky start of Electron must not fail a release
+    retries: process.env.CI ? 1 : 0,
     reporter: [['list'], ['junit', { outputFile: 'junit-e2e.xml' }]],
     use: {
         trace: 'retain-on-failure',

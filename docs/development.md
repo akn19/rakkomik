@@ -179,7 +179,9 @@ The packages hold what the application loads, and are as small as that allows:
 `pnpm run test:package` runs the end-to-end tests of the interface on the package of the platform and the architecture
 of the machine (`scripts/test-package.js`): a copy of the package gets the inspector fuse back, which Playwright needs
 to drive the application, and the tests start its executable, which loads its own `app.asar` and the web part next to
-it. The _Build Desktop Installers_ workflow does the same on every runner before it keeps the packages.
+it. The _Build Desktop Installers_ workflow does the same on every runner before it keeps the packages. In CI (`CI`
+set) a failed test is tried once more (`retries` of `playwright.config.mjs`), and when the tests fail the run keeps
+what Playwright left in `test-results/` (traces) as the artifact `e2e-results-<runner>`.
 
 ## Building the Arch package
 

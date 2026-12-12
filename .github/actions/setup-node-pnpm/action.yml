@@ -1,0 +1,63 @@
+# https://docs.github.com/actions/sharing-automations/creating-actions/creating-a-composite-action
+#
+# What every job that runs the scripts of the project sets up: pnpm, NodeJS with the cache of the pnpm store, and the
+# packages. A local action is read from the checkout, so the job checks the repository out before it uses this one.
+
+name: Set up NodeJS and pnpm
+description: Installs pnpm, NodeJS and the packages of the project
+
+inputs:
+  install-args:
+    description: 'Arguments for `pnpm install`, e.g. --ignore-scripts'
+    required: false
+    default: ''
+  version-from-ref:
+    description: >-
+      A ref `refs/tags/vX.Y.Z`: its version is written into the files (scripts/set-version.js) before the packages are
+      installed. Any other ref leaves the version of the files as it is.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        version: 12
+    - name: Install NodeJS
+      uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        cache: pnpm
+    # The version of a release is its tag: the installers carry it in their names and metadata, and the shell in
+    # app.asar. A tag from before the script keeps the version that its files say. It is written before the install:
+    # pnpm installs again (and runs `postinstall` again) before `pnpm run` when package.json changed after the install.
+    - name: Take the version from the tag
+      if: startsWith(inputs.version-from-ref, 'refs/tags/v') && hashFiles('scripts/set-version.js') != ''
+      shell: bash
+      env:
+        REF: ${{ inputs.version-from-ref }}
+      run: node scripts/set-version.js "${REF#refs/tags/}"
+    # `postinstall` downloads the Electron of the lockfile (node_modules/electron/install.js) into
+    # `electron_config_cache`, and @electron/get checks a cached file against the checksums of that Electron before it
+    # uses it. Without the scripts nothing is downloaded, so there is nothing to keep.
+    - name: Cache the download of Electron
+      if: ${{ !contains(inputs.install-args, '--ignore-scripts') }}
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/electron
+        key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+    # the default shell of the runner, as a step of the job would have it: PowerShell on Windows, bash elsewhere
+    - name: Install packages
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        electron_config_cache: ${{ runner.temp }}/electron
+      run: pnpm install ${{ inputs.install-args }}
+    - name: Install packages (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        electron_config_cache: ${{ runner.temp }}/electron
+      run: pnpm install ${{ inputs.install-args }}

@@ -6,7 +6,7 @@
 |---|---|---|
 | `ci.yml` | pushes to `main` and `*.*.*` branches, pull requests | lint, deprecated dependency check and web build once (on Linux) and the unit tests on Linux and Windows. A push then [publishes the web part](#web-part); a pull request gets a [git-cliff](https://git-cliff.org) preview of the changes since the last release in its job summary |
 | `macos.yml` | the same as `ci.yml` | the unit tests on macOS, optional: neither the publishing of the web part nor a release waits for them (the runners of macOS are often not to be had for a quarter of an hour, and GitHub then cancels the job). A failure here is worth a look all the same: the tests of the configuration of macOS only run here |
-| `security.yml` | pushes to `main`, pull requests, every Monday | CodeQL for the JavaScript and for the workflows, and a Trivy scan of the dependencies and of the files for secrets. The results are in the Security tab. Both leave out the connectors (`src/web/mjs/connectors`): for CodeQL that is set in `.github/codeql/codeql-config.yml`, for Trivy in `skip-dirs` of the workflow |
+| `security.yml` | pushes to `main` and `*.*.*` branches, pull requests, every Monday | CodeQL for the JavaScript and for the workflows, and a Trivy scan of the dependencies and of the files for secrets. The results are in the Security tab. Both leave out the connectors (`src/web/mjs/connectors`): for CodeQL that is set in `.github/codeql/codeql-config.yml`, for Trivy in `skip-dirs` of the workflow |
 | `release.yml` | tags `vX.Y.Z`, by hand | waits for CI and Security of the tagged commit and stops unless they passed; the installers (the version is the tag) and their tests; only when all passed, release notes and the GitHub release with the installers; the installers of macOS, optional, added to the release when they are built; the version of the tag committed to the default branch; the AUR package when that is switched on |
 | `build-app.yml` | `release.yml`, by hand | builds the installers of Windows, macOS (optional: its job may fail without failing the workflow; input `platforms`: `all`, `main` or `macos`) and Linux (the Debian and the RPM packages on two runners, `node build-app.js linux:deb` and `linux:rpm`) and the package of Arch Linux, runs the end-to-end tests on the package of each runner (`pnpm run test:package`; for Linux on the runner of the Debian packages, the application in the RPM packages is the same), and uploads the packages as artifacts (only the `.deb`, `.rpm`, `.exe`, `.zip`, `.dmg` and `.pkg.tar.zst` files) |
 
@@ -15,10 +15,13 @@ to try the packagers). Nothing runs twice. The checks that are the same on every
 built once, by `ci.yml`, and handed to the job that publishes it. A release does not check the code again: it waits
 for the runs of `ci.yml` and `security.yml` that the push of the tagged commit started, and stops unless they passed.
 Changes that only touch Markdown files or `docs/` start neither `ci.yml` nor `security.yml`, so such a commit cannot
-be released. A newer push to a pull request cancels the older run. Every job has a time limit (`timeout-minutes`), so a
-step that hangs fails within minutes instead of holding a runner for six hours.
+be released. A newer push to a pull request cancels the older run; the run of a push to a branch is never cancelled
+nor replaced by a later push (every commit has a concurrency group of its own), because a release waits for it. Every
+job has a time limit (`timeout-minutes`), so a step that hangs fails within minutes instead of holding a runner for six
+hours.
 
-The workflows install pnpm 12 (`pnpm/action-setup`) and Node.js 24; no minor version is pinned.
+The jobs install pnpm 12 and Node.js 24 and the packages with the local action `.github/actions/setup-node-pnpm`, which
+also keeps the download of Electron in the Actions cache (by system and lockfile); no minor version is pinned.
 
 ## Releases
 
@@ -41,17 +44,18 @@ build, or a run from the Actions tab on a branch) carries the version that the f
    the RPM packages, and the official Arch Linux image), and the end-to-end tests run on the package of each runner. The
    installers of macOS are built at the same time on their own, and the release does not wait for them: when they are
    built they are added to the release (job "macOS installers (optional)"), otherwise the run says so and a run by hand
-   with the tag adds them later;
+   with the tag and the platforms `macos` adds them later (it builds only those);
 3. only when all of them succeeded, writes the release notes with git-cliff from the conventional commit messages
    since the previous `v` tag (`cliff.toml`; groups: features, bug fixes, performance, refactoring, documentation,
    build/CI/tests, maintenance; commits that are not conventional are left out), and creates the GitHub release with
-   those notes and the installers (or updates it), as the latest release, which the rolling `web-<channel>` releases
-   of the web part must not take over: `.exe` and `.zip` for Windows, `.deb` and `.rpm` for Linux and `.dmg` for macOS
-   (when they were built),
+   those notes and the installers (or updates it), as the latest release when its tag is the newest `vX.Y.Z` tag (a new
+   tag is; publishing an older tag again leaves the latest release as it is), which the rolling `web-<channel>`
+   releases of the web part must not take over: `.exe` and `.zip` for Windows, `.deb` and `.rpm` for Linux and `.dmg`
+   for macOS (when they were built),
    each for x86-64 and ARM64, and one `.pkg.tar.zst` for Arch Linux (the same package for every architecture, it runs
    on the `electron` package of the system). A failed check or installer leaves no release behind (but macOS, which is
    optional);
-4. publishes [the AUR package](#aur-package) `rakkomik-bin`, when that is switched on;
+4. publishes [the AUR package](#aur-package) `rakkomik-bin`, when that is switched on and the release is the latest one;
 5. when the release is made, commits the version of the tag to the two files on the default branch
    (`chore(release): set the version to X.Y.Z`, by `github-actions[bot]`), so that they say which release was the last.
    It does nothing when the tag is not in the history of the default branch, or when its number is not greater than
@@ -65,7 +69,8 @@ The commit of step 5 needs a default branch that accepts a push of the workflow:
 request, allow `github-actions` to bypass it, or the step fails after the release is complete and the files get the
 version by hand (`node scripts/set-version.js --if-newer vX.Y.Z`).
 
-Start the workflow by hand with an existing tag to publish it again (the assets are replaced). Preview the notes locally with
+Start the workflow by hand with an existing tag to publish it again: the platforms `all` build the installers again and
+replace the assets, `macos` only adds the installers of macOS to the release. Preview the notes locally with
 `git cliff --unreleased` (what the next release will contain) or `git cliff --latest` (the newest tag); install
 git-cliff from your distribution or run `pnpm dlx git-cliff`.
 
@@ -145,7 +150,8 @@ deploy action fill in the checksum of the download (`updpkgsums`), build the pac
 (`makepkg --syncdeps`) and push the `PKGBUILD` and the generated `.SRCINFO` to
 `ssh://aur@aur.archlinux.org/rakkomik-bin.git`. The first push creates the package when the name is free. The job
 takes the `PKGBUILD` of the workflow's commit and not of the tag, so a release from before `packaging/aur-bin` is
-published by running the workflow by hand from the default branch with that tag.
+published by running the workflow by hand from the default branch with that tag. The job only runs for the latest
+release (the newest `vX.Y.Z` tag), so publishing an older tag again never takes the AUR package back.
 
 **Build the package locally** with `pnpm run build:arch`, see [development](development.md#building-the-arch-package).
 It runs this `PKGBUILD` on a copy of the working tree. Check the result with `namcap build/rakkomik-*.pkg.tar.zst`:
@@ -163,9 +169,12 @@ Repository settings, _Secrets and variables_, _Actions_:
 
 The repository variable `PUBLISH_AUR` (`true`) switches the job `aur` on; it is off while the variable is not set.
 
-`GITHUB_TOKEN` is provided by the runner. The actions are used with the newest major version (`@v7`, `@v8`, ...). Two
-have no tag for a major version and are used with an exact one: `aquasecurity/trivy-action` (its releases are
-immutable) and `KSXGitHub/github-actions-deploy-aur`, which receives the AUR key and is pinned to a commit.
+`GITHUB_TOKEN` is provided by the runner. The actions of GitHub are used with the newest major version (`@v7`, `@v8`,
+...). The others are pinned to the commit of a release, with its version in a comment (`@<commit> # vX.Y.Z`):
+`pnpm/action-setup` (in `.github/actions/setup-node-pnpm`), `orhun/git-cliff-action`, `aquasecurity/trivy-action` (no
+tag for a major version, its releases are immutable) and `KSXGitHub/github-actions-deploy-aur`, which receives the AUR
+key. The checkouts keep no credentials (`persist-credentials: false`), except the one of the job that commits the
+version.
 
 ## When a release fails
 

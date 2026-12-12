@@ -24,9 +24,11 @@ on:
 permissions:
   contents: read
 
+# A newer push makes the run of an older one of a pull request pointless. A push to a branch gets a group of its own
+# for every commit: a run there is never cancelled nor replaced by a later push, because a release waits for the run of
+# its tagged commit (release.yml). The publishing is kept in order by the job publish-web itself.
 concurrency:
-  group: ci-${{ github.ref }}
-  # a newer push makes the run of an older one of a pull request pointless, a run that publishes has to finish
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || format('ci-{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -44,17 +46,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 12
-      - name: Install NodeJS
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-      - name: Install packages
-        run: pnpm install
+          persist-credentials: false
+      - name: Install pnpm, NodeJS and the packages
+        uses: ./.github/actions/setup-node-pnpm
       # the same on every system, so once is enough
       - name: Lint
         if: runner.os == 'Linux'
@@ -84,23 +78,22 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    # one publishing of a branch at a time, which is never cancelled: deploy-web.js uploads the archive and then deletes
+    # the archives of the earlier deployments from the release
+    concurrency:
+      group: publish-web-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - name: Checkout ${{ github.repository }} @ ${{ github.ref }}
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 12
-      - name: Install NodeJS
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
+          persist-credentials: false
       # publishing only needs fflate: no download of Electron, no install of src/app
-      - name: Install packages
-        run: pnpm install --ignore-scripts
+      - name: Install pnpm, NodeJS and the packages
+        uses: ./.github/actions/setup-node-pnpm
+        with:
+          install-args: --ignore-scripts
       - name: Download the web part
         uses: actions/download-artifact@v8
         with:
@@ -125,9 +118,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Generate the unreleased changes (git-cliff)
         id: cliff
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           config: cliff.toml
           args: --verbose --unreleased --strip header

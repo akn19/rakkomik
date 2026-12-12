@@ -11,6 +11,7 @@ on:
   push:
     branches:
       - main
+      - '*.*.*'
     paths-ignore:
       - '**/*.md'
       - docs/**
@@ -24,8 +25,10 @@ on:
 permissions:
   contents: read
 
+# as in ci.yml: a newer push cancels the run of the older one of a pull request, and a push to a branch gets a group of
+# its own for every commit, so that no later push cancels or replaces the run that a release waits for (release.yml)
 concurrency:
-  group: security-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('security-{0}', github.ref) || format('security-{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -44,6 +47,8 @@ jobs:
     steps:
       - name: Checkout ${{ github.repository }} @ ${{ github.ref }}
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
@@ -68,13 +73,15 @@ jobs:
     steps:
       - name: Checkout ${{ github.repository }} @ ${{ github.ref }}
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # Scans the lock files (the dependencies the application ships with) and every file for secrets. Only
       # vulnerabilities with a fix are reported, to the Security tab: a new advisory must not break a build that has
       # nothing to do with it. The version is exact on purpose, this action has no tag for a major version (its
-      # releases are immutable). The connectors are left out, as for CodeQL: they hold no lock file, so what that
-      # changes is the search for secrets in them.
+      # releases are immutable), and it is pinned to the commit of that release. The connectors are left out, as for
+      # CodeQL: they hold no lock file, so what that changes is the search for secrets in them.
       - name: Scan the repository
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .

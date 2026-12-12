@@ -10,15 +10,18 @@
 #   2. builds the installers of Windows and Linux and the Arch package (build-app.yml), and tries each of them with the
 #      end-to-end tests,
 #   3. only when all of them passed: writes the release notes with git-cliff (cliff.toml) from the conventional commit
-#      messages and creates (or updates) the GitHub release with them and the installers,
+#      messages and creates (or updates) the GitHub release with them and the installers, as the latest release when
+#      its tag is the newest `vX.Y.Z` tag (a new tag is: publishing an older one again leaves the latest as it is),
 #   3b. builds the installers of macOS at the same time, which the release does not wait for: the runners of macOS are
 #      often not to be had for a quarter of an hour. They are added to the release when they are built, and a release
-#      without them says so in the run (publish them later by running this workflow by hand with the tag),
+#      without them says so in the run (add them later by running this workflow by hand with the tag and the
+#      platforms `macos`: that builds only them and leaves the rest of the release as it is),
 #   4. publishes packaging/aur-bin to the AUR as the package `rakkomik-bin`, the Arch package of the release prebuilt,
-#      when that is switched on (see below),
+#      when that is switched on (see below) and the release is the latest one,
 #   5. commits the version of the tag to the default branch, so that the two files there say which release was last
 #      (only when the tag is newer than the version they have).
-# Run the workflow by hand with the tag as input to publish an existing tag again.
+# Run the workflow by hand with the tag as input to publish an existing tag again (platforms `all`: the installers are
+# built again and replace those of the release).
 #
 # Publishing to the AUR runs when the repository variable PUBLISH_AUR is `true`
 # (Settings, Secrets and variables, Actions, Variables) and needs the repository secret
@@ -36,6 +39,13 @@ on:
       tag:
         description: 'Existing tag to publish again, e.g. v1.0.0'
         required: true
+      platforms:
+        description: 'all: build and publish everything again; macos: only add the installers of macOS to the existing release'
+        type: choice
+        options:
+          - all
+          - macos
+        default: all
 
 permissions:
   contents: read
@@ -108,6 +118,8 @@ jobs:
   installers:
     name: Installers
     needs: checks
+    # a run by hand for the installers of macOS only leaves the release (and everything after it) alone
+    if: inputs.platforms != 'macos'
     uses: ./.github/workflows/build-app.yml
     with:
       ref: refs/tags/${{ inputs.tag || github.ref_name }}
@@ -130,14 +142,26 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    outputs:
+      latest: ${{ steps.latest.outputs.latest }}
     steps:
       - name: Checkout ${{ github.repository }} @ ${{ env.TAG }}
         uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.TAG }}
           fetch-depth: 0
+          persist-credentials: false
+      # Only the newest release is the latest one (the release of the updates, and the one the AUR package follows): a
+      # new tag is the newest, but publishing an older tag again must not take that over from a newer release.
+      - name: Is it the newest release?
+        id: latest
+        run: |
+          newest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          latest=$([ "$TAG" = "$newest" ] && echo true || echo false)
+          echo "$TAG is the latest release: $latest (the newest tag is $newest)"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
       - name: Generate the release notes (git-cliff)
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           config: cliff.toml
           args: --verbose --latest --strip header
@@ -157,19 +181,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          LATEST: ${{ steps.latest.outputs.latest }}
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" installers/* --clobber
-            gh release edit "$TAG" --notes-file RELEASE_NOTES.md --draft=false --latest
+            gh release edit "$TAG" --notes-file RELEASE_NOTES.md --draft=false --latest="$LATEST"
           else
-            gh release create "$TAG" installers/* --verify-tag --title "$TAG" --notes-file RELEASE_NOTES.md --latest
+            gh release create "$TAG" installers/* --verify-tag --title "$TAG" --notes-file RELEASE_NOTES.md --latest="$LATEST"
           fi
 
   macos:
     name: macOS installers (optional)
-    # after the release, whatever came of the installers of macOS: without them the release stays as it is
-    if: always() && needs.release.result == 'success'
-    needs: [release, installers-macos]
+    # after the release, whatever came of the installers of macOS: without them the release stays as it is. A run by
+    # hand for them only (platforms `macos`) makes no release and adds them to the release that the tag has.
+    if: always() && (needs.release.result == 'success' || (inputs.platforms == 'macos' && needs.checks.result == 'success'))
+    needs: [checks, release, installers-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -191,7 +217,7 @@ jobs:
           shopt -s nullglob
           files=(installers/*.dmg)
           if [ ${#files[@]} -eq 0 ]; then
-            echo "::warning::$TAG has no installers of macOS (their build: $BUILT). Run the Release workflow by hand with the tag to add them later."
+            echo "::warning::$TAG has no installers of macOS (their build: $BUILT). Run the Release workflow by hand with the tag and the platforms macos to add them later."
             exit 0
           fi
           gh release upload "$TAG" "${files[@]}" --clobber
@@ -207,6 +233,7 @@ jobs:
     env:
       BRANCH: ${{ github.event.repository.default_branch }}
     steps:
+      # the credentials stay: the step below pushes with them
       - name: Checkout ${{ github.repository }} @ ${{ github.event.repository.default_branch }}
         uses: actions/checkout@v7
         with:
@@ -237,22 +264,25 @@ jobs:
   aur:
     name: AUR package
     # runs when the repository variable PUBLISH_AUR is `true` (see the top of this file), and after the release is made:
-    # the package downloads the Arch package of the release
-    if: ${{ vars.PUBLISH_AUR == 'true' }}
+    # the package downloads the Arch package of the release. Only for the latest release: publishing an older tag again
+    # must not take the AUR package back to its version.
+    if: ${{ vars.PUBLISH_AUR == 'true' && needs.release.outputs.latest == 'true' }}
     needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       # The PKGBUILD of the workflow's commit and not of the tag: it only downloads the release, so a release from before
-      # packaging/aur-bin is published by running the workflow by hand from the default branch.
+      # packaging/aur-bin is published by running the workflow by hand from the default branch (while it is the newest).
       - name: Checkout ${{ github.repository }}
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Set the package version
         run: sed -i "s/^pkgver=.*/pkgver=${TAG#v}/; s/^pkgrel=.*/pkgrel=1/" packaging/aur-bin/PKGBUILD
       # This action receives the AUR key, so it is pinned to the commit of v4.2.0 (it has no tag for its major version).
       # Without assets it commits only PKGBUILD and .SRCINFO, not the download or the package that makepkg leaves.
       - name: Publish to the AUR
-        uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050
+        uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050 # v4.2.0
         with:
           pkgname: rakkomik-bin
           pkgbuild: packaging/aur-bin/PKGBUILD
