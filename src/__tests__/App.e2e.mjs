@@ -104,7 +104,7 @@ test.describe('startup', () => {
         expect(marks['rk:shell']).toBeLessThan(2000);
         await connectorsReady(page);
         const total = await page.evaluate(() => Engine.Connectors.length);
-        // the whole list and not a part of it: some 450 connectors (455 on 2026-12-12, once the ones that neither HaruNeko nor
+        // the whole list and not a part of it: some 460 connectors (460 on 2026-12-12, once the ones that neither HaruNeko nor
         // Keiyoushi keeps up were removed), with room for more removals
         expect(total).toBeGreaterThan(400);
         const readyMarks = await page.evaluate(
