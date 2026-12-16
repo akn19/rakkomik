@@ -229,7 +229,7 @@ describe('the hubs of the connectors', () => {
             'https://westmanga.site/',
             ['https://v1.westmanga.my', 'https://v1.westmanga.top'],
         ],
-        ['Mgkomik', 'https://mgkomik.my.id/', ['https://web1.mgkomik.cc', 'https://id.mgkomik.cc']],
+        ['Mgkomik', 'https://mgkomik.my.id/', ['https://one.mgkomik.to', 'https://v1.mgkomik.cc']],
         ['Bacami', 'https://bacami.site/', ['https://v1.bacami.site']],
         [
             'ComixTo',

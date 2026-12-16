@@ -2,50 +2,16 @@ import Connector from '../engine/Connector.mjs';
 import Manga from '../engine/Manga.mjs';
 import { inParallel, pagesFrom } from '../engine/Parallel.mjs';
 
-const MINUTE = 60 * 1000;
-const DAY = 24 * 60 * MINUTE;
+const DAY = 24 * 60 * 60 * 1000;
 // the newest pages that an update of the list reads before it takes the whole list
 const RECENT_PAGES = 20;
-// the units of the dates that the list gives (in English, or in Indonesian)
-const UNITS = {
-    second: 1000,
-    detik: 1000,
-    minute: MINUTE,
-    menit: MINUTE,
-    hour: 60 * MINUTE,
-    jam: 60 * MINUTE,
-    day: DAY,
-    hari: DAY,
-    week: 7 * DAY,
-    minggu: 7 * DAY,
-    month: 30 * DAY,
-    bulan: 30 * DAY,
-    year: 365 * DAY,
-    tahun: 365 * DAY,
-};
 
-/**
- * The time of a date of the list, which the site gives as the time since then ("2 years ago", "3 hari lalu"), or as a date.
- * @param {string} text
- * @param {number} [now]
- * @returns {number|undefined} milliseconds, as precise as the text
+/*
+ * MGKOMIK (one.mgkomik.to since 2026-12; web1.mgkomik.cc and v1.mgkomik.cc lead there) was rebuilt: the list comes from
+ * /api/browse, which answers JSON with the cards of a page as HTML, the chapters from #chList of the page of a comic, and
+ * the pages from #rdPages of a chapter (the banners of advertisement are in .ad-slot around it). Dates are exact, in
+ * `<time datetime>`. The addresses of the comics and chapters are the ones of the former website (/komik/<slug>/).
  */
-export function timeOfDate(text, now = Date.now()) {
-    const words = (text || '').trim().toLowerCase();
-    if (/^(just now|baru saja)$/.test(words)) {
-        return now;
-    }
-    if (/^(yesterday|kemarin)$/.test(words)) {
-        return now - DAY;
-    }
-    const since = /^(\d+|an?|se)\s*([a-z]+?)s?\s+(ago|lalu|yang lalu)$/.exec(words);
-    if (since && UNITS[since[2]]) {
-        const count = /^\d+$/.test(since[1]) ? Number(since[1]) : 1;
-        return now - count * UNITS[since[2]];
-    }
-    return Date.parse(words) || undefined;
-}
-
 export default class Mgkomik extends Connector {
     constructor() {
         super();
@@ -54,30 +20,36 @@ export default class Mgkomik extends Connector {
         // the page of the website that names its current domain, and the pattern of its domains (see engine/DomainHub.mjs)
         this.hub = {
             url: 'https://mgkomik.my.id/',
-            domains: /^https:\/\/(?!komentar\.)[\w-]+\.mgkomik\.cc$/,
+            domains: /^https:\/\/(?!komentar\.)[\w-]+\.mgkomik\.(?:cc|to)$/,
         };
         this.tags = ['webtoon', 'indonesian'];
-        this.url = 'https://web1.mgkomik.cc';
+        this.url = 'https://one.mgkomik.to';
 
-        this.queryMangas = 'a.manga-title';
-        this.queryChapters = '#chapterList a.chapter-link';
+        this.queryMangas = 'article.card';
+        this.queryChapters = '#chList li > a';
         // the pages are the images of the reader: fetchDOM turns every `img` into a `source` (Connector.createDOM)
-        this.queryPages = '#readingContent source';
-        this.queryTitleForURI = 'meta[property="og:title"], h1#mangaTitle, h1.manga-title';
+        this.queryPages = '#rdPages .rd-page source';
+        this.queryTitleForURI = 'h1.d-title, meta[property="og:title"]';
 
         this.requestOptions.headers.set('x-referer', this.url + '/');
     }
 
     canHandleURI(uri) {
-        return uri.hostname === new URL(this.url).hostname && uri.pathname.startsWith('/komik/');
+        // the links of the former domains (web1.mgkomik.cc, id.mgkomik.cc, ...) as well
+        return (
+            (uri.origin === this.url || this.hub.domains.test(uri.origin)) &&
+            uri.pathname.startsWith('/komik/')
+        );
     }
 
     _createMangaRequest(page, order = 'alphabet') {
-        let uri = new URL('/komik/', this.url);
-        uri.searchParams.set('filter', '');
-        uri.searchParams.set('order_by', order);
+        const uri = new URL('/api/browse', this.url);
+        uri.searchParams.set('order', order);
         uri.searchParams.set('page', page);
-        return new Request(uri, this.requestOptions);
+        const request = new Request(uri, this.requestOptions);
+        request.headers.set('accept', 'application/json');
+        request.headers.set('x-requested-with', 'XMLHttpRequest');
+        return request;
     }
 
     _assertReadablePage(dom, requestURL) {
@@ -103,22 +75,8 @@ export default class Mgkomik extends Connector {
         return title
             .replace(/\s+/g, ' ')
             .replace(/\s*-\s*MGKOMIK\s*$/i, '')
+            .replace(/\s+Bahasa Indonesia$/i, '')
             .trim();
-    }
-
-    _getTotalPages(dom) {
-        let scripts = [...dom.querySelectorAll('script')]
-            .map((script) => script.textContent)
-            .join('\n');
-        let match = scripts.match(/totalPages\s*=\s*(\d+)/);
-        if (match) {
-            return Number(match[1]);
-        }
-
-        let pages = [...dom.querySelectorAll('.pagination a[href*="page="]')].map((link) => {
-            return Number(new URL(this.getAbsolutePath(link, this.url)).searchParams.get('page'));
-        });
-        return Math.max(...pages.filter((page) => page), 1);
     }
 
     async _getMangaFromURI(uri) {
@@ -137,9 +95,8 @@ export default class Mgkomik extends Connector {
 
     /**
      * The list: from the pages of the latest updates while the stored list has dates, up to a page whose comics were all
-     * updated a day before the newest one of the stored list (the order of those pages is not exact, and the dates are
-     * "3 hours ago"); the whole list (20 comics a page, some 300 pages, three at a time) when there is no stored list,
-     * or too much changed since.
+     * updated a day before the newest one of the stored list (a margin: comics move while the pages are read); the whole
+     * list (24 comics a page, some 250 pages, three at a time) when there is no stored list, or too much changed since.
      */
     async _getMangas() {
         const stored = await Engine.Storage.loadMangaList(this.id).catch(() => undefined);
@@ -183,24 +140,25 @@ export default class Mgkomik extends Connector {
     }
 
     async _getMangasPage(page, order) {
-        let request = this._createMangaRequest(page, order);
-        let dom = (await this.fetchDOM(request, 'body'))[0];
-        this._assertReadablePage(dom, request.url);
-        let mangas = [...dom.querySelectorAll(this.queryMangas)].map((element) => {
-            // the card names its last chapters, the newest first, with the time since they came
-            const card = element.closest('.manga-card');
-            const date = card && card.querySelector('.chapter-date');
-            return {
-                id: this.getRootRelativeOrAbsoluteLink(element, request.url),
-                title: this._getCleanTitle(element.textContent),
-                // the order of the list by the last update
-                updated: date ? timeOfDate(date.textContent) : undefined,
-            };
-        });
-        return {
-            mangas,
-            totalPages: this._getTotalPages(dom),
-        };
+        const request = this._createMangaRequest(page, order);
+        const { html, pages } = await this.fetchJSON(request, 2);
+        const mangas = [...this.createDOM(html).querySelectorAll(this.queryMangas)].flatMap(
+            (card) => {
+                const link = card.querySelector('.card-title a');
+                if (!link) {
+                    return [];
+                }
+                // the card names its last chapters, the newest first
+                const date = card.querySelector('time[datetime]');
+                return {
+                    id: this.getRootRelativeOrAbsoluteLink(link, request.url),
+                    title: this._getCleanTitle(link.textContent),
+                    // the order of the list by the last update
+                    updated: (date && Date.parse(date.getAttribute('datetime'))) || undefined,
+                };
+            },
+        );
+        return { mangas, totalPages: pages || 1 };
     }
 
     async _getMangasFromPage(page) {
@@ -217,7 +175,7 @@ export default class Mgkomik extends Connector {
         }
 
         return data.map((element) => {
-            let title = element.querySelector('.chapter-number') || element;
+            let title = element.querySelector('.ch-name') || element;
             return {
                 id: this.getRootRelativeOrAbsoluteLink(element, request.url),
                 title: this._getCleanTitle(title.textContent),

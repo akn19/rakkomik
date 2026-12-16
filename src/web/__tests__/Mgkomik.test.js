@@ -1,13 +1,12 @@
 // @vitest-environment happy-dom
-// MGKOMIK (web1.mgkomik.cc): the pages of a chapter are the images of the reader (#readingContent), the chapters the
-// links of #chapterList. The site answers with the markup that it had on 2026-10-28, and the page goes through fetchDOM
-// as in the application: createDOM turns every `img` into a `source` there.
+// MGKOMIK (one.mgkomik.to): the list comes from /api/browse (JSON with the cards of a page as HTML), the chapters are the
+// links of #chList, the pages the images of the reader (#rdPages). The site answers with the markup that it had on
+// 2026-12-16, and the pages go through fetchDOM as in the application: createDOM turns every `img` into a `source`.
 
 let Mgkomik = null;
-let timeOfDate = null;
 
 beforeAll(async () => {
-    ({ default: Mgkomik, timeOfDate } = await import('../mjs/connectors/Mgkomik.mjs'));
+    Mgkomik = (await import('../mjs/connectors/Mgkomik.mjs')).default;
 });
 
 afterEach(() => {
@@ -15,7 +14,7 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-const CHAPTER = 'https://web1.mgkomik.cc/komik/50kg-no-cinderella/chapter-32/';
+const CHAPTER = 'https://one.mgkomik.to/komik/50kg-no-cinderella/chapter-32/';
 
 // the site: every request gets a page with this body
 function site(body) {
@@ -40,13 +39,15 @@ const payloadOf = (uri) =>
 describe('MGKOMIK', () => {
     it('should take the images of the reader as the pages, and not the images around it', async () => {
         const connector = site(`
-            <img src="https://web1.mgkomik.cc/logo.png" alt="MGKOMIK">
-            <div class="reading-content longstrip" id="readingContent">
-                <img src="https://static.mgis.my.id/manga/50kg-no-cinderella/chapter-32/image-0.webp" alt="Page 1" data-page="1" loading="eager">
-                <img src="https://static.mgis.my.id/manga/50kg-no-cinderella/chapter-32/image-1.webp" alt="Page 2" data-page="2" loading="eager">
-                <img src="/images/chapter-32/image-2.webp" alt="Page 3" data-page="3">
-            </div>
-            <div class="related"><img class="manga-cover" src="https://static.mgis.my.id/covers/other.webp"></div>
+            <main id="main" class="reader">
+                <div class="ad-slot ad-reader_top"><a href="https://ads.example/login"><img src="https://v1.mgkomik.cc/banner/penta.gif" alt="Sponsored"></a></div>
+                <div class="rd-pages" id="rdPages">
+                    <figure class="rd-page" data-i="0"><img src="https://static2.downloader-app.eu.org/manga/50kg-no-cinderella/chapter-32/images-1-0.webp" alt="50kg Chapter 32 halaman 1" fetchpriority="high"></figure>
+                    <figure class="rd-page" data-i="1"><img src="https://static2.downloader-app.eu.org/manga/50kg-no-cinderella/chapter-32/images-1-1.webp" alt="50kg Chapter 32 halaman 2" loading="lazy"></figure>
+                    <figure class="rd-page" data-i="2"><img src="/images/chapter-32/image-2.webp" alt="50kg Chapter 32 halaman 3"></figure>
+                </div>
+                <div class="related"><img src="/wp-content/uploads/other.webp" data-cover="other"></div>
+            </main>
         `);
 
         const pages = await connector._getPages({
@@ -56,97 +57,111 @@ describe('MGKOMIK', () => {
 
         expect(pages.map(payloadOf)).toEqual([
             {
-                url: 'https://static.mgis.my.id/manga/50kg-no-cinderella/chapter-32/image-0.webp',
+                url: 'https://static2.downloader-app.eu.org/manga/50kg-no-cinderella/chapter-32/images-1-0.webp',
                 referer: CHAPTER,
             },
             {
-                url: 'https://static.mgis.my.id/manga/50kg-no-cinderella/chapter-32/image-1.webp',
+                url: 'https://static2.downloader-app.eu.org/manga/50kg-no-cinderella/chapter-32/images-1-1.webp',
                 referer: CHAPTER,
             },
-            { url: 'https://web1.mgkomik.cc/images/chapter-32/image-2.webp', referer: CHAPTER },
+            { url: 'https://one.mgkomik.to/images/chapter-32/image-2.webp', referer: CHAPTER },
         ]);
     });
 
     it('should say that a chapter without images in its reader has no pages', async () => {
-        const connector = site('<div class="reading-content" id="readingContent"></div>');
+        const connector = site('<div class="rd-pages" id="rdPages"></div>');
         await expect(
             connector._getPages({ id: '/komik/a/chapter-1/', title: 'Chapter 1' }),
         ).rejects.toThrow('No pages found for Chapter 1');
     });
 
     it('should give the mangas of the list the date of their last chapter, for the order of the list', async () => {
-        vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 28, 12));
         const card = (slug, title, ...dates) => `
-            <div class="manga-card">
-                <div class="card-cover"><a href="/komik/${slug}/"><img src="https://id.mgkomik.cc/c.webp" alt="${title}"></a></div>
-                <div class="card-info">
-                    <a href="/komik/${slug}/" class="manga-title">${title}</a>
-                    ${dates
+            <article class="card" data-slug="${slug}">
+                <a class="card-cover" href="/komik/${slug}/"><img src="/c.webp" alt="${title}"></a>
+                <div class="card-body">
+                    <h3 class="card-title" title="${title}"><a href="/komik/${slug}/">${title}</a></h3>
+                    <div class="card-chapters">${dates
                         .map(
-                            (date, index) => `<div class="chapter-row">
-                                <a href="/komik/${slug}/chapter-${9 - index}/" class="chapter-capsule">Chapter ${9 - index}</a>
-                                <span class="chapter-date">${date}</span>
-                            </div>`,
+                            (date, index) =>
+                                `<a class="ch-row" href="/komik/${slug}/chapter-${9 - index}/"><span class="ch-pill">Chapter ${9 - index}</span><time datetime="${date}" title="lalu">lalu</time></a>`,
                         )
-                        .join('')}
+                        .join('')}</div>
                 </div>
-            </div>`;
-        const connector = site(
-            card('a', '-50kg no Cinderella', '2 years ago', '3 years ago') +
-                card('b', 'B', '3 hari lalu', '1 minggu lalu') +
-                card('c', 'C', 'an hour ago') +
-                card('d', 'D'),
+            </article>`;
+        const connector = new Mgkomik();
+        const asked = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (request) => {
+                asked.push(request);
+                return Response.json({
+                    page: 1,
+                    pages: 248,
+                    html: `<div class="cards">${card('a', '-50kg no Cinderella', '2026-12-16T19:50:32+07:00', '2026-12-09T10:00:00+07:00')}${card('d', 'D')}</div>`,
+                });
+            }),
         );
 
-        const mangas = await connector._getMangasFromPage(1);
+        expect(await connector._getMangasPage(1)).toEqual({
+            mangas: [
+                {
+                    id: '/komik/a/',
+                    title: '-50kg no Cinderella',
+                    updated: Date.UTC(2026, 11, 16, 12, 50, 32),
+                },
+                { id: '/komik/d/', title: 'D', updated: undefined },
+            ],
+            totalPages: 248,
+        });
+        expect(asked[0].url).toBe('https://one.mgkomik.to/api/browse?order=alphabet&page=1');
+    });
 
-        expect(mangas).toEqual([
-            {
-                id: '/komik/a/',
-                title: '-50kg no Cinderella',
-                updated: Date.UTC(2026, 10, 28, 12) - 2 * 365 * 86400000,
-            },
-            { id: '/komik/b/', title: 'B', updated: Date.UTC(2026, 10, 25, 12) },
-            { id: '/komik/c/', title: 'C', updated: Date.UTC(2026, 10, 28, 11) },
-            { id: '/komik/d/', title: 'D', updated: undefined },
+    it('should take the links of the former domains, and ask the new one for them', async () => {
+        vi.stubGlobal(
+            'EventListener',
+            (await import('../mjs/engine/Enums.mjs')).default.EventListener,
+        );
+        globalThis.Engine = { Storage: { sanatizePath: (path) => path } };
+        const connector = site('<h1 class="d-title">The Locked Classroom</h1>');
+        for (const host of ['one.mgkomik.to', 'web1.mgkomik.cc', 'id.mgkomik.cc']) {
+            expect(connector.canHandleURI(new URL(`https://${host}/komik/a/chapter-1/`))).toBe(
+                true,
+            );
+        }
+        expect(connector.canHandleURI(new URL('https://komentar.mgkomik.cc/komik/a/'))).toBe(false);
+        expect(connector.canHandleURI(new URL('https://one.mgkomik.to/search/'))).toBe(false);
+
+        const manga = await connector._getMangaFromURI(
+            new URL('https://web1.mgkomik.cc/komik/the-locked-classroom/chapter-13/'),
+        );
+
+        expect([manga.id, manga.title]).toEqual([
+            '/komik/the-locked-classroom/',
+            'The Locked Classroom',
         ]);
-    });
-
-    it.each([
-        ['just now', 0],
-        ['baru saja', 0],
-        ['kemarin', 86400000],
-        ['5 minutes ago', 5 * 60000],
-        ['5 menit lalu', 5 * 60000],
-        ['seminggu lalu', 7 * 86400000],
-        ['11 bulan yang lalu', 11 * 30 * 86400000],
-        ['a year ago', 365 * 86400000],
-    ])('should read "%s" as the time since then', (text, since) => {
-        const now = Date.UTC(2026, 10, 28, 12);
-        expect(timeOfDate(text, now)).toBe(now - since);
-    });
-
-    it('should read a date, and give nothing for a text that is no date', () => {
-        expect(timeOfDate('2026-11-02')).toBe(Date.UTC(2026, 10, 2));
-        expect(timeOfDate('soon')).toBeUndefined();
-        expect(timeOfDate('')).toBeUndefined();
+        expect(fetch.mock.calls[0][0].url).toBe(
+            'https://one.mgkomik.to/komik/the-locked-classroom/',
+        );
+        delete globalThis.Engine;
     });
 
     describe('the update of the list', () => {
         const NOW = Date.UTC(2026, 11, 6, 12);
         const HOUR = 60 * 60 * 1000;
 
-        // a page of the list: its comics with the time since their latest chapter, and the number of pages
-        const listPage = (cards, totalPages) => `
-            ${cards
+        // a page of the list: its comics with the time [ms] since their latest chapter, and the number of pages
+        const listPage = (cards, pages) => ({
+            pages,
+            html: cards
                 .map(
-                    ([slug, since]) => `<div class="manga-card"><div class="card-info">
-                        <a href="/komik/${slug}/" class="manga-title">${slug}</a>
-                        ${since ? `<div class="chapter-row"><span class="chapter-date">${since}</span></div>` : ''}
-                    </div></div>`,
+                    ([slug, since]) => `<article class="card">
+                        <h3 class="card-title"><a href="/komik/${slug}/">${slug}</a></h3>
+                        ${since ? `<a class="ch-row"><time datetime="${new Date(NOW - since).toISOString()}">lalu</time></a>` : ''}
+                    </article>`,
                 )
-                .join('')}
-            <script>const totalPages = ${totalPages};</script>`;
+                .join(''),
+        });
 
         // the website: `pages` answers "<order> <page>", every request is kept
         function listing(pages, stored) {
@@ -156,14 +171,9 @@ describe('MGKOMIK', () => {
                 'fetch',
                 vi.fn(async (request) => {
                     const query = new URL(request.url).searchParams;
-                    const key = `${query.get('order_by')} ${query.get('page')}`;
+                    const key = `${query.get('order')} ${query.get('page')}`;
                     asked.push(key);
-                    return new Response(
-                        `<html><head><title>MGKOMIK</title></head><body>${pages[key] || ''}</body></html>`,
-                        {
-                            headers: { 'content-type': 'text/html; charset=utf-8' },
-                        },
-                    );
+                    return Response.json(pages[key] || { pages: 1, html: '' });
                 }),
             );
             globalThis.Engine = {
@@ -184,8 +194,8 @@ describe('MGKOMIK', () => {
 
         it('should take the whole list three pages at a time when there is no stored list', async () => {
             const { connector, asked } = listing({
-                'alphabet 1': listPage([['a', '1 hour ago']], 3),
-                'alphabet 2': listPage([['b', '2 days ago']], 3),
+                'alphabet 1': listPage([['a', HOUR]], 3),
+                'alphabet 2': listPage([['b', 2 * 24 * HOUR]], 3),
                 'alphabet 3': listPage([['c']], 3),
             });
 
@@ -209,23 +219,23 @@ describe('MGKOMIK', () => {
                 {
                     'latest 1': listPage(
                         [
-                            ['moved', '1 hour ago'],
-                            ['brand-new', '2 hours ago'],
+                            ['moved', HOUR],
+                            ['brand-new', 2 * HOUR],
                         ],
                         296,
                     ),
                     // not exactly in order: one of them is newer than the day before the newest of the stored list
                     'latest 2': listPage(
                         [
-                            ['older', '3 days ago'],
-                            ['late', '10 hours ago'],
+                            ['older', 3 * 24 * HOUR],
+                            ['late', 10 * HOUR],
                         ],
                         296,
                     ),
                     'latest 3': listPage(
                         [
-                            ['older-still', '2 days ago'],
-                            ['oldest', '5 days ago'],
+                            ['older-still', 2 * 24 * HOUR],
+                            ['oldest', 5 * 24 * HOUR],
                         ],
                         296,
                     ),
@@ -252,7 +262,7 @@ describe('MGKOMIK', () => {
         it('should take the whole list when the stored list has no dates, or too much changed since', async () => {
             const pages = { 'alphabet 1': listPage([['a']], 1) };
             for (let page = 1; page <= 25; page++) {
-                pages[`latest ${page}`] = listPage([[`n${page}`, '1 hour ago']], 296);
+                pages[`latest ${page}`] = listPage([[`n${page}`, HOUR]], 296);
             }
             let run = listing(pages, [{ id: '/komik/x/', title: 'x' }]);
             expect((await run.connector._getMangas()).map((manga) => manga.id)).toEqual([
@@ -271,18 +281,11 @@ describe('MGKOMIK', () => {
 
     it('should name the chapters of the list after their number', async () => {
         const connector = site(`
-            <div id="chapterList">
-                <div class="chapter-list-item">
-                    <a class="chapter-link" href="/komik/50kg-no-cinderella/chapter-32/">
-                        <span class="chapter-number">Chapter 32</span><span class="chapter-date">2 hari lalu</span>
-                    </a>
-                </div>
-                <div class="chapter-list-item">
-                    <a class="chapter-link" href="/komik/50kg-no-cinderella/chapter-31/">
-                        <span class="chapter-number">Chapter 31</span>
-                    </a>
-                </div>
-            </div>
+            <ul class="ch-list" id="chList">
+                <li data-n="32"><a href="/komik/50kg-no-cinderella/chapter-32/"><span class="ch-name">Chapter 32</span> <span class="new-badge">BARU</span> <time datetime="2026-12-16T19:50:32+07:00">28 menit lalu</time></a></li>
+                <li data-n="31"><a href="/komik/50kg-no-cinderella/chapter-31/"><span class="ch-name">Chapter 31</span></a></li>
+            </ul>
+            <a href="/komik/50kg-no-cinderella/chapter-01/">Baca dari awal</a>
         `);
 
         const chapters = await connector._getChapters({
