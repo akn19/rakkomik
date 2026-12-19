@@ -57,7 +57,7 @@ describe('Ainz Scans', () => {
             'https://yuucdn.com/a/002.webp',
         ]);
         expect(requests).toEqual([
-            'https://api.ainzscans01.com/api/series/comic/disastrous-necromancer/chapter/chapter-77',
+            'https://api.ainzscans.uk/api/series/comic/disastrous-necromancer/chapter/chapter-77',
         ]);
     });
 
@@ -141,8 +141,29 @@ describe('Ainz Scans', () => {
             })),
         );
         expect(requests[0].href).toBe(
-            'https://api.ainzscans01.com/api/search?type=COMIC&page=1&limit=100&sort=latest&order=desc',
+            'https://api.ainzscans.uk/api/search?type=COMIC&page=1&limit=100&sort=latest&order=desc',
         );
         expect(requests.map((url) => url.searchParams.get('page')).sort()).toEqual(['1', '2', '3']);
+    });
+});
+
+describe('the domain of Ainz Scans', () => {
+    it('should ask the API of the domain of the website, which follows the website when it moves', async () => {
+        const { apiOf } = await import('../mjs/connectors/Ainzscans.mjs');
+        expect(apiOf('https://v1.ainzscans.uk')).toBe('https://api.ainzscans.uk/api/');
+        expect(apiOf('https://v3.ainzscans01.com')).toBe('https://api.ainzscans01.com/api/');
+        const connector = new Ainzscans();
+        expect(connector.url).toBe('https://v1.ainzscans.uk');
+        expect(connector.api).toBe('https://api.ainzscans.uk/api/');
+        for (const link of [
+            'https://v1.ainzscans.uk/comic/a',
+            'https://v3.ainzscans01.com/comic/a',
+            'https://ainzscans.net/comic/a',
+        ]) {
+            expect(connector.canHandleURI(new URL(link))).toBe(true);
+        }
+        expect(connector.canHandleURI(new URL('https://ainzscans.example.com/comic/a'))).toBe(
+            false,
+        );
     });
 });

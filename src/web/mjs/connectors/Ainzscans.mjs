@@ -6,8 +6,16 @@ const AD_PAGE = /^(?:99[5-9](?:-\d+)?\.\w+|00\.[01]\.jpg)$/;
 
 /*
  * Ainz Scans: an API of the LoneSeal family (see templates/LoneSeal.mjs), whose pages can be scrambled as the ones of Soul
- * Scans, and whose chapters hold pages of advertisement.
+ * Scans, and whose chapters hold pages of advertisement. The API is at api.<domain> of the website (v1.ainzscans.uk:
+ * api.ainzscans.uk), so it follows the website when the hub moves it.
  */
+
+// the address of the API of a domain of the website
+export function apiOf(url) {
+    const uri = new URL(url);
+    uri.hostname = uri.hostname.replace(/^[^.]+\./, 'api.');
+    return uri.origin + '/api/';
+}
 export default class Ainzscans extends LoneSeal {
     constructor() {
         super();
@@ -19,18 +27,21 @@ export default class Ainzscans extends LoneSeal {
             domains: /^https:\/\/v\d+\.ainzscans\d*\.[a-z]+$/,
         };
         this.tags = ['manhwa', 'manhua', 'indonesian', 'scanlation'];
-        this.url = 'https://v3.ainzscans01.com';
-        this.api = 'https://api.ainzscans01.com/api/';
+        // v3.ainzscans01.com (and its API) is gone since 2026-12
+        this.url = 'https://v1.ainzscans.uk';
+        this.api = apiOf(this.url);
     }
 
     canHandleURI(uri) {
-        return /https?:\/\/(v\d+\.)?ainzscans(01)?\.(com|net)/.test(uri.origin);
+        // the links of the former domains as well
+        return /^https?:\/\/(?:v\d+\.)?ainzscans\d*\.[a-z]+$/.test(uri.origin);
     }
 
     async _initializeConnector() {
         const uri = new URL(this.url);
         const request = new Request(uri.href, this.requestOptions);
         this.url = await Engine.Request.fetchUI(request, 'window.location.origin');
+        this.api = apiOf(this.url);
         console.log(`Assigned URL '${this.url}' to ${this.label}`);
     }
 
