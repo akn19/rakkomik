@@ -39,23 +39,36 @@ export async function domainsOfHub(hub, pattern) {
 
 /**
  * Follow the hub of a connector to the current domain of its website. The domain that the connector has stays while the
- * hub names it (a website may have several, and a connector may prefer one of them); otherwise it moves to the one that
- * the hub names most, when that one answers (a check of Cloudflare is an answer too: the application passes it). Nothing
- * changes when the hub cannot be read.
+ * hub names it and it answers (a website may have several, and a connector may prefer one of them); otherwise it moves to
+ * the one that the hub names most, when that one answers (a check of Cloudflare is an answer too: the application passes
+ * it). Nothing changes when the hub cannot be read.
  * @returns {Promise<string>} the domain of the connector
  */
 export async function followHub(connector) {
     const { url: hub, domains: pattern } = connector.hub;
     try {
         const named = await domainsOfHub(hub, pattern);
-        if (named.length === 0 || named.includes(connector.url)) {
+        if (named.length === 0) {
             return connector.url;
         }
-        const response = await fetch(new Request(named[0] + '/'), {
+        if (named.includes(connector.url)) {
+            // a hub may still name a domain that is gone (its name no longer resolves): the domain stays while it answers
+            const answers = await fetch(new Request(connector.url + '/'), {
+                signal: AbortSignal.timeout(TIMEOUT),
+            }).then(
+                () => true,
+                () => false,
+            );
+            if (answers || named.length === 1) {
+                return connector.url;
+            }
+        }
+        const candidate = named.find((origin) => origin !== connector.url);
+        const response = await fetch(new Request(candidate + '/'), {
             signal: AbortSignal.timeout(TIMEOUT),
         });
         // the end of its own redirects
-        const origin = new URL(response.url || named[0]).origin;
+        const origin = new URL(response.url || candidate).origin;
         if (pattern.test(origin)) {
             console.log(`${connector.label}: ${hub} leads from ${connector.url} to ${origin}`);
             connector.url = origin;

@@ -116,10 +116,34 @@ describe('following a hub', () => {
         internet({
             'https://mgkomik.my.id':
                 'https://id.mgkomik.cc https://id.mgkomik.cc https://web1.mgkomik.cc',
+            'https://web1.mgkomik.cc': 'the website',
         });
         const site = connector('https://web1.mgkomik.cc', 'https://mgkomik.my.id/', MGKOMIK);
         expect(await followHub(site)).toBe('https://web1.mgkomik.cc');
-        expect(requests).toEqual(['https://mgkomik.my.id/']);
+        expect(requests).toEqual(['https://mgkomik.my.id/', 'https://web1.mgkomik.cc/']);
+    });
+
+    it('should leave a domain that the hub still names but that is gone, for the one that it names most', async () => {
+        // Ainz Scans on 2026-12-19: the hub named v3.ainzscans01.com still, whose name no longer resolves
+        const AINZ = /^https:\/\/v\d+\.ainzscans\d*\.[a-z]+$/;
+        internet({
+            'https://www.ainzscans.net':
+                'https://v1.ainzscans.uk https://v1.ainzscans.uk https://v3.ainzscans01.com',
+            'https://v1.ainzscans.uk': 'the website',
+        });
+        const site = connector('https://v3.ainzscans01.com', 'https://www.ainzscans.net/', AINZ);
+        expect(await followHub(site)).toBe('https://v1.ainzscans.uk');
+        expect(requests).toEqual([
+            'https://www.ainzscans.net/',
+            'https://v3.ainzscans01.com/',
+            'https://v1.ainzscans.uk/',
+        ]);
+    });
+
+    it('should keep a domain that is gone when the hub names no other', async () => {
+        internet({ 'https://ikiru.id': 'https://v2.ikiru.wtf' });
+        const site = connector('https://v2.ikiru.wtf');
+        expect(await followHub(site)).toBe('https://v2.ikiru.wtf');
     });
 
     it('should move to the domain that the hub names most when its own is not named any more, and it answers', async () => {
@@ -223,7 +247,11 @@ describe('the hubs of the connectors', () => {
             ['https://s1.shinigami.mx'],
         ],
         ['SoulsSans', 'https://soulscans.my.id/', ['https://s2.soulscans.fit']],
-        ['Ainzscans', 'https://www.ainzscans.net/', ['https://v3.ainzscans01.com']],
+        [
+            'Ainzscans',
+            'https://www.ainzscans.net/',
+            ['https://v1.ainzscans.uk', 'https://v3.ainzscans01.com'],
+        ],
         [
             'WestManga',
             'https://westmanga.site/',
