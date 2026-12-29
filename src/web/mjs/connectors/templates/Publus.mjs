@@ -324,25 +324,29 @@ const NFBR = {
                 B = b % g,
                 C = [];
             if (
-                ((i = y - ((43 * h) % y)),
-                (i = i % y == 0 ? (y - 4) % y : i),
-                (i = 0 == i ? y - 1 : i),
-                (n = z - ((47 * h) % z)),
-                (n = n % z == 0 ? (z - 4) % z : n),
-                (n = 0 == n ? z - 1 : n),
-                A > 0 &&
-                    B > 0 &&
-                    ((o = i * f),
-                    (p = n * g),
-                    C.push({
-                        srcX: o,
-                        srcY: p,
-                        destX: o,
-                        destY: p,
-                        width: A,
-                        height: B,
-                    })),
-                B > 0)
+                (
+                    (i = y - ((43 * h) % y)),
+                    (i = i % y == 0 ? (y - 4) % y : i),
+                    (i = 0 == i ? y - 1 : i),
+                    (n = z - ((47 * h) % z)),
+                    (n = n % z == 0 ? (z - 4) % z : n),
+                    (n = 0 == n ? z - 1 : n),
+                    A > 0 &&
+                        B > 0 &&
+                        (
+                            (o = i * f),
+                            (p = n * g),
+                            C.push({
+                                srcX: o,
+                                srcY: p,
+                                destX: o,
+                                destY: p,
+                                width: A,
+                                height: B,
+                            })
+                        ),
+                    B > 0
+                )
             )
                 for (s = 0; s < y; s++)
                     ((u = NFBR.a3E.calcXCoordinateXRest_(s, y, h)),

@@ -64,25 +64,22 @@ export default class WebNovel extends Connector {
 
     async _getChapters(manga) {
         const data = await this._fetchAPI('/comic/getChapterList', { comicId: manga.id });
-        return (
-            data.comicChapters
-                // chapters of a tier above the one of the user are not shown at all
-                .filter((chapter) => chapter.userLevel >= chapter.chapterLevel)
-                .map((chapter) => {
-                    const locked =
-                        (chapter.isVip !== 0 || chapter.price !== 0) && chapter.isAuth !== 1;
-                    return {
-                        id: chapter.chapterId,
-                        title:
-                            (locked ? '\u{1F512} ' : '') +
-                            chapter.chapterIndex +
-                            ' : ' +
-                            chapter.chapterName,
-                        language: '',
-                    };
-                })
-                .reverse()
-        );
+        return data.comicChapters
+            // chapters of a tier above the one of the user are not shown at all
+            .filter((chapter) => chapter.userLevel >= chapter.chapterLevel)
+            .map((chapter) => {
+                const locked = (chapter.isVip !== 0 || chapter.price !== 0) && chapter.isAuth !== 1;
+                return {
+                    id: chapter.chapterId,
+                    title:
+                        (locked ? '\u{1F512} ' : '') +
+                        chapter.chapterIndex +
+                        ' : ' +
+                        chapter.chapterName,
+                    language: '',
+                };
+            })
+            .reverse();
     }
 
     async _getPages(chapter) {

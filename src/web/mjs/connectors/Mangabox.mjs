@@ -68,18 +68,14 @@ export default class Mangabox extends Connector {
         const mangaId = this._mangaIdOf(manga.id);
         const { episodes } = await this._getEpisodes(mangaId);
         const now = Date.now() / 1000;
-        return (
-            episodes
-                // episodes that are announced but not out yet
-                .filter((episode) => !episode.downloadableDate || episode.downloadableDate <= now)
-                .map((episode) => ({
-                    id: `/reader/${mangaId}/episodes/${episode.id || episode.episodeId}/`,
-                    title:
-                        episode.displayVolume ||
-                        `第${String(episode.volume).replace(/\.0$/, '')}話`,
-                }))
-                .reverse()
-        );
+        return episodes
+            // episodes that are announced but not out yet
+            .filter((episode) => !episode.downloadableDate || episode.downloadableDate <= now)
+            .map((episode) => ({
+                id: `/reader/${mangaId}/episodes/${episode.id || episode.episodeId}/`,
+                title: episode.displayVolume || `第${String(episode.volume).replace(/\.0$/, '')}話`,
+            }))
+            .reverse();
     }
 
     async _getPages(chapter) {

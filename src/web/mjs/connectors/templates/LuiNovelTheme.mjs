@@ -118,22 +118,20 @@ export default class LuiNovelTheme extends Connector {
             ['categories', category.id],
             ['_fields', 'link,title'],
         ]);
-        return (
-            posts
-                .map((post) => ({
-                    path: new URL(post.link, this.url).pathname,
-                    title: unescapeEntities(post.title.rendered).trim(),
-                }))
-                // the page to download the book of a series is in its category too, but at /light-novel/ or /manga/
-                .filter(({ path }) => path.split('/').filter(Boolean)[0] === category.slug)
-                .map(({ path, title }) => ({
-                    id: path,
-                    // "Magical Explorer Chapter 9 Volume 14": the chapter, without the series
-                    title: title.startsWith(series)
-                        ? title.slice(series.length).trim() || title
-                        : title,
-                }))
-        );
+        return posts
+            .map((post) => ({
+                path: new URL(post.link, this.url).pathname,
+                title: unescapeEntities(post.title.rendered).trim(),
+            }))
+            // the page to download the book of a series is in its category too, but at /light-novel/ or /manga/
+            .filter(({ path }) => path.split('/').filter(Boolean)[0] === category.slug)
+            .map(({ path, title }) => ({
+                id: path,
+                // "Magical Explorer Chapter 9 Volume 14": the chapter, without the series
+                title: title.startsWith(series)
+                    ? title.slice(series.length).trim() || title
+                    : title,
+            }));
     }
 
     async _getPages(chapter) {

@@ -41,22 +41,20 @@ export default class Mangaz extends Connector {
         const request = new Request(uri, this.requestOptions);
         request.headers.set('X-Requested-With', 'XMLHttpRequest');
         const items = await this.fetchDOM(request, 'body > li');
-        return (
-            items
-                // titles that still wait for the consent of their authors cannot be read
-                .filter((item) => !item.querySelector('.iconConsent'))
-                .map((item) => {
-                    const anchor = item.querySelector('a[href*="/detail/"]');
-                    const title = item.querySelector('h2, span.trim, h4');
-                    return anchor && title
-                        ? {
-                              id: '/series/detail/' + anchor.href.split('/').filter(Boolean).pop(),
-                              title: title.textContent.trim(),
-                          }
-                        : undefined;
-                })
-                .filter(Boolean)
-        );
+        return items
+            // titles that still wait for the consent of their authors cannot be read
+            .filter((item) => !item.querySelector('.iconConsent'))
+            .map((item) => {
+                const anchor = item.querySelector('a[href*="/detail/"]');
+                const title = item.querySelector('h2, span.trim, h4');
+                return anchor && title
+                    ? {
+                          id: '/series/detail/' + anchor.href.split('/').filter(Boolean).pop(),
+                          title: title.textContent.trim(),
+                      }
+                    : undefined;
+            })
+            .filter(Boolean);
     }
 
     async _getMangaFromURI(uri) {

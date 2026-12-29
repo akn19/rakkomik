@@ -55,14 +55,14 @@ packages:
     resolution: {integrity: sha512-kNOjDqAh7px0XWNI+4QbzoiR/nTkHAWNud2uvnJquD1/x5a7EQZMJT0AczqK0Qn67oY/TTQ1LbUKajZpp3I9tQ==}
     engines: {node: '>=8.0.0'}
 
-  discord-api-types@0.38.62:
-    resolution: {integrity: sha512-HaBNBR5/IexJZg4Cvehcvf4jJ1d/0eXkPz0B+qeDTDcgG8t3UAqzRq2Ve9FaJbSbGPHliAAYMEwakSOB0fM79Q==}
+  discord-api-types@0.38.65:
+    resolution: {integrity: sha512-v6R2dR7/PW0+lItDQJcgQA/40pxPXJ/ofLiqjEEYBK8SsrMxQA5Fis26G8H/2iDgpCzYYwJk1QOp45U2VM2ZYQ==}
 
   fflate@0.8.4:
     resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
 
-  magic-bytes.js@1.13.1:
-    resolution: {integrity: sha512-x5sn4UX2k5gCWlcfmoFwG4TPie8+dctESyqOBdhB5p6MsgWXdBKGmt9nXPObj/JI50TTL928lc5Yt1WntMn1bw==}
+  magic-bytes.js@1.14.3:
+    resolution: {integrity: sha512-Tf3xgucV1IJ1kWCGJy7VhSs1EG6BNaGUYt0YAFI1gIX6JN0lmT0Jld9vXvngS7j1Wb5IRBjA3hIkN13qQa7pcg==}
 
   on-exit-leak-free@2.1.2:
     resolution: {integrity: sha512-0eJJY6hXLGf1udHwfNftBqH+g73EU4B504nZeKpz1sYRKafAghwxEJunB2O7rDZkL4PGfsMVnTXZ2EjibbqcsA==}
@@ -120,14 +120,14 @@ snapshots:
       '@sapphire/async-queue': 1.5.5
       '@sapphire/snowflake': 3.5.5
       '@vladfrangu/async_event_emitter': 2.4.7
-      discord-api-types: 0.38.62
-      magic-bytes.js: 1.13.1
+      discord-api-types: 0.38.65
+      magic-bytes.js: 1.14.3
       tslib: 2.9.1
       undici: 6.29.2
 
   '@discordjs/util@1.2.0':
     dependencies:
-      discord-api-types: 0.38.62
+      discord-api-types: 0.38.65
 
   '@pinojs/redact@0.4.0': {}
 
@@ -141,15 +141,15 @@ snapshots:
     dependencies:
       '@discordjs/rest': 2.6.3
       '@vladfrangu/async_event_emitter': 2.4.7
-      discord-api-types: 0.38.62
+      discord-api-types: 0.38.65
 
   atomic-sleep@1.0.0: {}
 
-  discord-api-types@0.38.62: {}
+  discord-api-types@0.38.65: {}
 
   fflate@0.8.4: {}
 
-  magic-bytes.js@1.13.1: {}
+  magic-bytes.js@1.14.3: {}
 
   on-exit-leak-free@2.1.2: {}
 

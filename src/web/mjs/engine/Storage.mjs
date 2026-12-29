@@ -366,11 +366,9 @@ export default class Storage {
         if (this.path.sep === '\\') {
             location = location.replace(/\\/g, '/');
         }
-        return (
-            encodeURI('file://' + location)
-                // some special cases are not covered with encodeURI and needs to be replaced manually
-                .replace(this.fileURISubstitutions.rgx, (m) => this.fileURISubstitutions.map[m])
-        );
+        return encodeURI('file://' + location)
+            // some special cases are not covered with encodeURI and needs to be replaced manually
+            .replace(this.fileURISubstitutions.rgx, (m) => this.fileURISubstitutions.map[m]);
     }
 
     /**

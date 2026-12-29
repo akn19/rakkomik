@@ -117,16 +117,14 @@ export default class MangaCrab extends Connector {
     async _getChapters(manga) {
         const number = await this._getMangaNumber(manga.id);
         const data = await this._fetchAPI(`/mangas/${number}/chapters`, { per_page: 5000 });
-        return (
-            data.items
-                // the VIP chapters of early access
-                .filter((chapter) => !chapter.is_locked)
-                .map((chapter) => ({
-                    id: new URL(chapter.link, this.url).pathname,
-                    title: chapter.title.trim(),
-                    language: '',
-                }))
-        );
+        return data.items
+            // the VIP chapters of early access
+            .filter((chapter) => !chapter.is_locked)
+            .map((chapter) => ({
+                id: new URL(chapter.link, this.url).pathname,
+                title: chapter.title.trim(),
+                language: '',
+            }));
     }
 
     async _getPages(chapter) {

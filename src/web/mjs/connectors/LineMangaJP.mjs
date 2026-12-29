@@ -369,11 +369,13 @@ const NFBR = {
                     s = null;
                 if ((this.clearRect(t, a), i.height * a.width > a.height * i.width))
                     switch (
-                        ((r.y = a.y),
-                        (r.width = Math.round((i.width * a.height) / i.height)),
-                        (r.height = a.height),
-                        (n = !1),
-                        h)
+                        (
+                            (r.y = a.y),
+                            (r.width = Math.round((i.width * a.height) / i.height)),
+                            (r.height = a.height),
+                            (n = !1),
+                            h
+                        )
                     ) {
                         case NFBR.a6G.a5x.Alignment.LEFT:
                             r.x = a.x;
@@ -547,21 +549,27 @@ const NFBR = {
                 R = i % a,
                 S = [];
             if (
-                ((n = 0 == (n = (n = w - ((43 * h) % w)) % w == 0 ? (w - 4) % w : n) ? w - 1 : n),
-                (r = 0 == (r = (r = v - ((47 * h) % v)) % v == 0 ? (v - 4) % v : r) ? v - 1 : r),
-                p > 0 &&
-                    R > 0 &&
-                    ((s = n * e),
-                    (o = r * a),
-                    S.push({
-                        a6T: s,
-                        a6u: o,
-                        a6U: s,
-                        a6v: o,
-                        width: p,
-                        height: R,
-                    })),
-                R > 0)
+                (
+                    (n =
+                        0 == (n = (n = w - ((43 * h) % w)) % w == 0 ? (w - 4) % w : n) ? w - 1 : n),
+                    (r =
+                        0 == (r = (r = v - ((47 * h) % v)) % v == 0 ? (v - 4) % v : r) ? v - 1 : r),
+                    p > 0 &&
+                        R > 0 &&
+                        (
+                            (s = n * e),
+                            (o = r * a),
+                            S.push({
+                                a6T: s,
+                                a6u: o,
+                                a6U: s,
+                                a6v: o,
+                                width: p,
+                                height: R,
+                            })
+                        ),
+                    R > 0
+                )
             )
                 for (d = 0; d < w; d++)
                     ((u = this.a6r(d, w, h)),

@@ -452,39 +452,45 @@ function calculatePieces(t, e, n) {
         b,
         w = e * e;
     return n < w
-        ? ((p = e),
-          (v = n),
-          (g = (d = t).width),
-          (m = d.height),
-          (y = Math.floor(g / p)),
-          (b = Math.floor(m / p)),
-          {
-              left: (v % p) * y,
-              top: Math.floor(v / p) * b,
-              width: y,
-              height: b,
-          })
+        ? (
+              (p = e),
+              (v = n),
+              (g = (d = t).width),
+              (m = d.height),
+              (y = Math.floor(g / p)),
+              (b = Math.floor(m / p)),
+              {
+                  left: (v % p) * y,
+                  top: Math.floor(v / p) * b,
+                  width: y,
+                  height: b,
+              }
+          )
         : n === w
-          ? ((c = e),
-            (l = (u = t).width),
-            (f = u.height),
-            0 === (h = l % c)
-                ? null
-                : {
-                      left: l - h,
-                      top: 0,
-                      width: h,
-                      height: f,
-                  })
-          : ((i = e),
-            (o = (r = t).width),
-            (a = r.height),
-            0 === (s = a % i)
-                ? null
-                : {
-                      left: 0,
-                      top: a - s,
-                      width: o - (o % i),
-                      height: s,
-                  });
+          ? (
+                (c = e),
+                (l = (u = t).width),
+                (f = u.height),
+                0 === (h = l % c)
+                    ? null
+                    : {
+                          left: l - h,
+                          top: 0,
+                          width: h,
+                          height: f,
+                      }
+            )
+          : (
+                (i = e),
+                (o = (r = t).width),
+                (a = r.height),
+                0 === (s = a % i)
+                    ? null
+                    : {
+                          left: 0,
+                          top: a - s,
+                          width: o - (o % i),
+                          height: s,
+                      }
+            );
 }

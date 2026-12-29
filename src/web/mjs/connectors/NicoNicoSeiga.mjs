@@ -66,16 +66,14 @@ export default class NicoNicoSeiga extends Connector {
     async _getChapters(manga) {
         const id = manga.id.split('/').pop();
         const episodes = await this._fetchAPI(`/contents/${id}/episodes`);
-        return (
-            episodes
-                // episodes withdrawn by the publisher
-                .filter((episode) => episode.own_status.sell_status !== 'publication_finished')
-                .sort((self, other) => other.meta.number - self.meta.number)
-                .map((episode) => ({
-                    id: '/watch/mg' + episode.id,
-                    title: episode.meta.title.trim(),
-                }))
-        );
+        return episodes
+            // episodes withdrawn by the publisher
+            .filter((episode) => episode.own_status.sell_status !== 'publication_finished')
+            .sort((self, other) => other.meta.number - self.meta.number)
+            .map((episode) => ({
+                id: '/watch/mg' + episode.id,
+                title: episode.meta.title.trim(),
+            }));
     }
 
     async _getPages(chapter) {

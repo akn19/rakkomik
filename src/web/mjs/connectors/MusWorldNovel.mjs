@@ -64,17 +64,15 @@ export default class MusWorldNovel extends Connector {
             'div.entry-content a',
         );
         const seen = new Set([manga.id]);
-        return (
-            links
-                .filter((link) => this._isPost(link.href))
-                .map((link) => ({
-                    id: new URL(link.href, this.url).pathname,
-                    title: link.textContent.replace(/\s+/g, ' ').trim(),
-                }))
-                .filter((chapter) => chapter.title && !seen.has(chapter.id) && seen.add(chapter.id))
-                // the newest first
-                .reverse()
-        );
+        return links
+            .filter((link) => this._isPost(link.href))
+            .map((link) => ({
+                id: new URL(link.href, this.url).pathname,
+                title: link.textContent.replace(/\s+/g, ' ').trim(),
+            }))
+            .filter((chapter) => chapter.title && !seen.has(chapter.id) && seen.add(chapter.id))
+            // the newest first
+            .reverse();
     }
 
     async _getPages(chapter) {

@@ -79,17 +79,15 @@ export default class TruyenQQ extends Connector {
         const uri = new URL(chapter.id, this.url);
         const request = new Request(uri, this.requestOptions);
         const data = await this.fetchDOM(request, 'div.page-chapter source');
-        return (
-            data
-                // the lazy images name the picture in data-original, the others in src (Keiyoushi reads src)
-                .map((element) => element.dataset['original'] || element.getAttribute('src') || '')
-                .filter((link) => link && !link.includes('stress.gif'))
-                .map((link) =>
-                    this.createConnectorURI({
-                        url: this.getAbsolutePath(link.trim(), request.url),
-                    }),
-                )
-        );
+        return data
+            // the lazy images name the picture in data-original, the others in src (Keiyoushi reads src)
+            .map((element) => element.dataset['original'] || element.getAttribute('src') || '')
+            .filter((link) => link && !link.includes('stress.gif'))
+            .map((link) =>
+                this.createConnectorURI({
+                    url: this.getAbsolutePath(link.trim(), request.url),
+                }),
+            );
     }
 
     async _handleConnectorURI(payload) {

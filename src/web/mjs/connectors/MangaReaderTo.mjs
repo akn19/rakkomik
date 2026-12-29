@@ -195,10 +195,12 @@ export default class MangaReaderTo extends Connector {
                                         return (
                                             _0x221936 && (_0x62b9e7 = _0x221936.randomBytes)
                                                 ? (_0x62b9e7 = _0x62b9e7(256))
-                                                : ((_0x62b9e7 = new Uint8Array(256)),
-                                                  (
-                                                      window.crypto || window.msCrypto
-                                                  ).getRandomValues(_0x62b9e7)),
+                                                : (
+                                                      (_0x62b9e7 = new Uint8Array(256)),
+                                                      (
+                                                          window.crypto || window.msCrypto
+                                                      ).getRandomValues(_0x62b9e7)
+                                                  ),
                                             _0x8285a6(_0x62b9e7)
                                         );
                                     } catch (_0x26103d) {
@@ -234,10 +236,12 @@ export default class MangaReaderTo extends Connector {
                     function (_0x4526b5, _0x337cae, _0x314183, _0x3034a8) {
                         return (
                             _0x3034a8 &&
-                                (_0x3034a8.S && _0x1ef076(_0x3034a8, _0x1cf83a),
-                                (_0x4526b5.state = function () {
-                                    return _0x1ef076(_0x1cf83a, {});
-                                })),
+                                (
+                                    _0x3034a8.S && _0x1ef076(_0x3034a8, _0x1cf83a),
+                                    (_0x4526b5.state = function () {
+                                        return _0x1ef076(_0x1cf83a, {});
+                                    })
+                                ),
                             _0x314183 ? ((Math.random = _0x4526b5), _0x337cae) : _0x4526b5
                         );
                     }

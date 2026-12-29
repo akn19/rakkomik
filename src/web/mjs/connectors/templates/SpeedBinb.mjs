@@ -970,10 +970,12 @@ var _speedbinb_f = (function () {
             n[4] === r[4] &&
             '+' === n[3] &&
             '-' === r[3] &&
-            ((this.C = parseInt(n[1], 10)),
-            (this.I = parseInt(n[2], 10)),
-            (this.jt = parseInt(n[4], 10)),
-            !(8 < this.C || 8 < this.I || 64 < this.C * this.I))
+            (
+                (this.C = parseInt(n[1], 10)),
+                (this.I = parseInt(n[2], 10)),
+                (this.jt = parseInt(n[4], 10)),
+                !(8 < this.C || 8 < this.I || 64 < this.C * this.I)
+            )
         ) {
             var e = this.C + this.I + this.C * this.I;
             if (n[5].length === e && r[5].length === e) {
