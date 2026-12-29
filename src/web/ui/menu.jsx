@@ -11,15 +11,7 @@ import {
     importBookmarksFile,
     hasActiveDownloads,
 } from './engine.js';
-import {
-    canUpdateWebPart,
-    installedWebPart,
-    checkWebPartUpdate,
-    installWebPartUpdate,
-    restartWebPart,
-    describeWebPart,
-    megabytes,
-} from './updates.js';
+import { webPartUpdates, applicationUpdates, describeWebPart, megabytes } from './updates.js';
 import { useToast } from './notify.jsx';
 import { useConnectors } from './connectorsState.js';
 import { useDialog, ConfirmDialog } from './dialog.jsx';
@@ -273,118 +265,12 @@ function installStep(step) {
     }
 }
 
-/**
- * The connectors and the interface (the web part) are updated apart from the application: the version that is
- * installed, whether the update server has a newer one, installing it, and reloading the window onto it. An older
- * application only installs an update when it starts.
- */
-function Updates() {
-    const supported = canUpdateWebPart();
-    const [installed, setInstalled] = React.useState(undefined);
-    const [state, setState] = React.useState({ phase: 'idle' });
-    const [confirmRestart, setConfirmRestart] = React.useState(false);
-
-    React.useEffect(() => {
-        if (!supported) {
-            return undefined;
-        }
-        let live = true;
-        installedWebPart().then(
-            (version) => live && setInstalled(version),
-            () => undefined,
-        );
-        return () => {
-            live = false;
-        };
-    }, [supported]);
-
-    const check = async () => {
-        setState({ phase: 'checking' });
-        try {
-            const answer = await checkWebPartUpdate();
-            if (answer.error) {
-                setState({ phase: 'failed', message: answer.error });
-            } else if (answer.disabled) {
-                setState({ phase: 'disabled' });
-            } else {
-                setInstalled(answer.current);
-                setState({
-                    phase: answer.available ? 'available' : 'current',
-                    latest: answer.latest,
-                });
-            }
-        } catch (error) {
-            setState({ phase: 'failed', message: error.message });
-        }
-    };
-
-    const install = async () => {
-        setState({ phase: 'installing', step: { stage: 'checking' } });
-        try {
-            const last = await installWebPartUpdate((step) =>
-                setState({ phase: 'installing', step }),
-            );
-            if (last.stage === 'updated') {
-                setInstalled(last.version);
-                setState({ phase: 'installed', latest: last.version });
-            } else if (last.stage === 'current' || last.stage === 'disabled') {
-                setState({ phase: last.stage });
-            } else {
-                setState({ phase: 'failed', message: last.message });
-            }
-        } catch (error) {
-            setState({ phase: 'failed', message: error.message });
-        }
-    };
-
-    const restart = () => {
-        if (hasActiveDownloads()) {
-            setConfirmRestart(true);
-        } else {
-            restartWebPart();
-        }
-    };
-
-    const step = state.step || {};
-    const percent =
-        state.phase === 'installing' && step.stage === 'downloading' && step.total
-            ? Math.floor((100 * step.received) / step.total)
-            : null;
-    const message = !supported
-        ? 'This version of RakKomik installs updates when it starts: restart RakKomik to get the newest connectors.'
-        : {
-              idle: '',
-              checking: 'Asking the update server …',
-              current: 'The connectors are up to date.',
-              available: `A newer version is available: ${describeWebPart(state.latest)}.`,
-              installing: installStep(step),
-              installed: 'Installed. Restart to load the new connectors.',
-              failed: `The update failed: ${state.message || 'unknown error'}`,
-              disabled: 'Updates are switched off for this application.',
-          }[state.phase];
-    const action = !supported
-        ? null
-        : state.phase === 'available'
-          ? { label: 'Update now', onClick: install }
-          : state.phase === 'installed'
-            ? { label: 'Restart now', onClick: restart }
-            : state.phase === 'failed'
-              ? { label: 'Try again', onClick: check }
-              : {
-                    label: 'Check for updates',
-                    onClick: check,
-                    disabled: state.phase === 'checking' || state.phase === 'installing',
-                };
-
+// a row of the updates, with its button
+function UpdateRow({ title, message, percent, action, children }) {
     return (
         <div className="m-[0.5em] flex items-center gap-[0.5em] bg-(--menu-credits-background-color) p-[0.5em] [border:var(--menu-control-border)]">
             <div className="min-w-0 flex-1">
-                <div>
-                    Connectors &amp; interface:{' '}
-                    {supported
-                        ? describeWebPart(installed === undefined ? '' : installed)
-                        : 'see the start of RakKomik'}
-                </div>
+                <div>{title}</div>
                 <div role="status" className="text-(--menu-control-category-color)">
                     {message}
                 </div>
@@ -407,19 +293,226 @@ function Updates() {
                     {action.label}
                 </button>
             )}
-            <ConfirmDialog
-                open={confirmRestart}
-                title="Restart now?"
-                message="Downloads that wait or run stop when RakKomik reloads."
-                confirmLabel="Restart"
-                cancelLabel="Later"
-                onConfirm={() => {
-                    setConfirmRestart(false);
-                    restartWebPart();
-                }}
-                onCancel={() => setConfirmRestart(false)}
-            />
+            {children}
         </div>
+    );
+}
+
+/**
+ * The version that is installed, whether the update server has a newer one, installing it, and the restart onto it.
+ * @param {object} props
+ * @param {object} props.updates the kind of updates (updates.js)
+ * @param {string} props.name what the row says before the version
+ * @param {function(string): string} props.describe the name of a version for people
+ * @param {{ current: string, installed: string, restart: string }} props.texts of the phases that differ, and the button
+ * @param {function(): (object|null)} props.question what to ask before the restart (the parts of the dialog), if anything
+ * @param {boolean} [props.application] it is the application itself: the row is only there where it can be updated, it looks
+ *   for an update when it appears, and what is downloaded is installed by the restart
+ */
+function Updates({ updates, name, describe, texts, question, application }) {
+    const [installed, setInstalled] = React.useState(undefined);
+    const [state, setState] = React.useState({ phase: 'idle' });
+    const [asked, setAsked] = React.useState(null);
+
+    const check = React.useCallback(async () => {
+        setState({ phase: 'checking' });
+        try {
+            const answer = await updates.check();
+            if (answer.error) {
+                setState({ phase: 'failed', message: answer.error });
+            } else if (answer.disabled) {
+                setState({ phase: 'disabled' });
+            } else {
+                setInstalled(answer.current);
+                setState({
+                    phase: answer.available ? 'available' : 'current',
+                    latest: answer.latest,
+                });
+            }
+        } catch (error) {
+            setState({ phase: 'failed', message: error.message });
+        }
+    }, [updates]);
+
+    React.useEffect(() => {
+        let live = true;
+        updates.current().then(
+            (version) => {
+                if (live) {
+                    setInstalled(version);
+                    if (application && version) {
+                        check();
+                    }
+                }
+            },
+            () => undefined,
+        );
+        return () => {
+            live = false;
+        };
+    }, [updates, check, application]);
+
+    const install = async () => {
+        setState({ phase: 'installing', step: { stage: 'checking' } });
+        try {
+            const last = await updates.apply((step) => setState({ phase: 'installing', step }));
+            if (last.stage === 'updated') {
+                if (!application) {
+                    setInstalled(last.version);
+                }
+                setState({ phase: 'installed', latest: last.version });
+            } else if (last.stage === 'current' || last.stage === 'disabled') {
+                setState({ phase: last.stage });
+            } else {
+                setState({ phase: 'failed', message: last.message });
+            }
+        } catch (error) {
+            setState({ phase: 'failed', message: error.message });
+        }
+    };
+
+    const restart = async () => {
+        setAsked(null);
+        try {
+            // it says something only when the application stays
+            const last = await updates.restart();
+            if (last && last.stage === 'failed') {
+                setState({ phase: 'failed', message: last.message });
+            }
+        } catch (error) {
+            setState({ phase: 'failed', message: error.message });
+        }
+    };
+
+    // not known yet, or the installer of Windows did not put this application here
+    if (application && !installed) {
+        return null;
+    }
+
+    const step = state.step || {};
+    const percent =
+        state.phase === 'installing' && step.stage === 'downloading' && step.total
+            ? Math.floor((100 * step.received) / step.total)
+            : null;
+    const message = {
+        idle: '',
+        checking: 'Asking the update server …',
+        current: texts.current,
+        available: `A newer version is available: ${describe(state.latest)}.`,
+        installing: installStep(step),
+        installed: texts.installed,
+        failed: `The update failed: ${state.message || 'unknown error'}`,
+        disabled: 'Updates are switched off for this application.',
+    }[state.phase];
+    const action =
+        state.phase === 'available'
+            ? { label: 'Update now', onClick: install }
+            : state.phase === 'installed'
+              ? {
+                    label: texts.restart,
+                    onClick: () => {
+                        const asks = question();
+                        if (asks) {
+                            setAsked(asks);
+                        } else {
+                            restart();
+                        }
+                    },
+                }
+              : state.phase === 'failed'
+                ? { label: 'Try again', onClick: check }
+                : {
+                      label: 'Check for updates',
+                      onClick: check,
+                      disabled: state.phase === 'checking' || state.phase === 'installing',
+                  };
+
+    return (
+        <UpdateRow
+            title={`${name}: ${describe(installed || '')}`}
+            message={message}
+            percent={percent}
+            action={action}
+        >
+            <ConfirmDialog
+                open={asked !== null}
+                title={asked ? asked.title : ''}
+                message={asked ? asked.message : ''}
+                confirmLabel={asked ? asked.confirmLabel : ''}
+                cancelLabel="Later"
+                onConfirm={restart}
+                onCancel={() => setAsked(null)}
+            />
+        </UpdateRow>
+    );
+}
+
+const WEB_PART_TEXTS = {
+    current: 'The connectors are up to date.',
+    installed: 'Installed. Restart to load the new connectors.',
+    restart: 'Restart now',
+};
+
+const APPLICATION_TEXTS = {
+    current: 'RakKomik is up to date.',
+    installed: 'Downloaded and verified. RakKomik closes for the installation.',
+    restart: 'Install now',
+};
+
+// the web part only reloads the window: that is worth a question while something is downloaded
+function askBeforeReload() {
+    return hasActiveDownloads()
+        ? {
+              title: 'Restart now?',
+              message: 'Downloads that wait or run stop when RakKomik reloads.',
+              confirmLabel: 'Restart',
+          }
+        : null;
+}
+
+function askBeforeInstallation() {
+    return {
+        title: 'Install the update now?',
+        message:
+            'RakKomik closes, Windows asks for the permission to install, and RakKomik starts again when it is done.' +
+            (hasActiveDownloads() ? ' Downloads that wait or run stop.' : ''),
+        confirmLabel: 'Install',
+    };
+}
+
+/**
+ * The connectors and the interface (the web part) are updated apart from the application, which can update itself where
+ * its Windows installer put it. An older application only installs an update of the web part when it starts.
+ */
+function AllUpdates() {
+    return (
+        <>
+            {applicationUpdates.isSupported() && (
+                <Updates
+                    updates={applicationUpdates}
+                    name="Application"
+                    describe={(version) => version}
+                    texts={APPLICATION_TEXTS}
+                    question={askBeforeInstallation}
+                    application
+                />
+            )}
+            {webPartUpdates.isSupported() ? (
+                <Updates
+                    updates={webPartUpdates}
+                    name="Connectors & interface"
+                    describe={describeWebPart}
+                    texts={WEB_PART_TEXTS}
+                    question={askBeforeReload}
+                />
+            ) : (
+                <UpdateRow
+                    title="Connectors & interface: see the start of RakKomik"
+                    message="This version of RakKomik installs updates when it starts: restart RakKomik to get the newest connectors."
+                    percent={null}
+                />
+            )}
+        </>
     );
 }
 
@@ -534,7 +627,7 @@ export default function MenuPopup({ id, onClose }) {
             <Separator>About</Separator>
             <About />
             <Separator>Updates</Separator>
-            <Updates />
+            <AllUpdates />
             <Separator>Settings</Separator>
             {!ready && (
                 <p

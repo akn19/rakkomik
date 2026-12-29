@@ -142,6 +142,22 @@ are downloaded with the request options of the connector; one that fails is left
   found replaces it. A cache that has a web part is never overwritten by the folder, also not by that of a newer
   installer: the updates keep it up to date. Development (`electron .`) has no `app.asar` and no folder.
 
+## Updates of the application on Windows
+
+Where the Windows installer put the application (its uninstaller is next to the executable, and it is not the portable
+one), `InstallerUpdater` updates the application itself, for the row _Application_ of the menu:
+
+1. It fetches `windows-update.json` of the latest release: the version, and the address, the size and the SHA-256 of the
+   installer of each architecture, signed with the key of the web part. The installers have no certificate, so this
+   signature is what makes them trustworthy. The interface asks once at the start and says when a newer version is there.
+2. It downloads the installer to the temporary folder and compares it with the description. An older version than the
+   installed one is never taken.
+3. After a question it verifies the file once more, runs it with `/SILENT … /UPDATE=yes` and quits. Setup asks Windows for
+   the permission, replaces the files and, because of `/UPDATE=yes`, starts the application again as the user (`[Run]` in
+   `build-app.js`). When the permission is refused nothing is installed, and the user starts the application again.
+
+`--update-url=DISABLED` switches these updates off as well.
+
 ## Requests and interstitials
 
 Connectors fetch with the global `fetch()`. The main process adjusts the requests (`HeaderSurgery`):

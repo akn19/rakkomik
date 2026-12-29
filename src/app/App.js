@@ -15,6 +15,7 @@ const DiscordBridge = require('./DiscordBridge');
 const SqliteBridge = require('./SqliteBridge');
 const PdfBridge = require('./PdfBridge');
 const UpdateBridge = require('./UpdateBridge');
+const InstallerUpdater = require('./InstallerUpdater');
 
 const { version: applicationVersion } = require('./package.json');
 
@@ -149,6 +150,16 @@ module.exports = class App {
             this._updater,
             cacheManager,
             this._configuration.publicKey,
+            this._logger,
+        ).register();
+        new InstallerUpdater(
+            {
+                url: this._configuration.applicationInstallerURL,
+                publicKey: this._configuration.publicKey,
+                isPortable: Configuration.isPortableMode,
+                isDisabled: serverManager.isDisabled,
+                quit: () => this._electron.quit(),
+            },
             this._logger,
         ).register();
     }

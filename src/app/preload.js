@@ -90,6 +90,14 @@ contextBridge.exposeInMainWorld('hakuneko', {
         apply: () => ipcRenderer.invoke('rakkomik:update:apply'),
         restart: () => ipcRenderer.invoke('rakkomik:update:restart'),
     },
+    // updates of the application itself with its Windows installer (InstallerUpdater), in the form of the ones above: `apply`
+    // downloads it, `restart` runs it. `current` is null where it cannot be done; the steps arrive as `installer-progress`
+    installer: {
+        current: () => ipcRenderer.invoke('rakkomik:installer:current'),
+        check: () => ipcRenderer.invoke('rakkomik:installer:check'),
+        apply: () => ipcRenderer.invoke('rakkomik:installer:apply'),
+        restart: () => ipcRenderer.invoke('rakkomik:installer:restart'),
+    },
     // Main-to-renderer subscriptions (whitelisted channels only).
     on: (channel, listener) => {
         const allowed = [
@@ -100,6 +108,7 @@ contextBridge.exposeInMainWorld('hakuneko', {
             'close',
             'quit',
             'update-progress',
+            'installer-progress',
         ];
         if (!allowed.includes(channel)) {
             throw new Error(`IPC channel "${channel}" is not allowed!`);

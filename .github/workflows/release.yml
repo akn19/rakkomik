@@ -176,6 +176,18 @@ jobs:
           path: installers
       - name: Leave the installers of macOS to their job
         run: rm -f installers/*.dmg
+      # what an installed application on Windows reads to update itself: signed, because the installers have no
+      # certificate. A tag from before the script has none
+      - name: Install NodeJS
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Describe the Windows installers for the updates of the application
+        if: hashFiles('scripts/windows-update.js') != ''
+        env:
+          RAKKOMIK_PRIVATE_KEY: ${{ secrets.RAKKOMIK_PRIVATE_KEY }}
+          RAKKOMIK_PASSPHRASE: ${{ secrets.RAKKOMIK_PASSPHRASE }}
+        run: node scripts/windows-update.js "${TAG#v}" installers
       # with files, gh makes the release as a draft and publishes it once they are uploaded
       - name: Create or update the GitHub release with the installers
         env:

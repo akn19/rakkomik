@@ -80,6 +80,13 @@ module.exports = class Configuration {
         return this._applicationUpdateURL;
     }
 
+    /**
+     * The signed description of the Windows installers of the newest release (scripts/windows-update.js).
+     */
+    get applicationInstallerURL() {
+        return 'https://github.com/akn19/rakkomik/releases/latest/download/windows-update.json';
+    }
+
     get applicationProtocol() {
         return new URL(this._applicationStartupURL).protocol.slice(0, -1);
     }

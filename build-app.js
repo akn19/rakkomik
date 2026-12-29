@@ -856,6 +856,17 @@ class ElectronPackagerWindows extends ElectronPackager {
             '[Icons]',
             `Name: "{commondesktop}\\${this._configuration.name.product}"; Tasks: shortcuts\\desktop; Filename: "{app}\\${this._configuration.binary.windows}";`,
             `Name: "{commonstartmenu}\\${this._configuration.name.product}"; Tasks: shortcuts\\startmenu; Filename: "{app}\\${this._configuration.binary.windows}";`,
+            '',
+            // the application that updated itself (src/app/InstallerUpdater.js) starts again, as the user and not as the
+            // administrator that Setup runs as; any other installation, also a silent one, starts nothing
+            '[Run]',
+            `Filename: "{app}\\${this._configuration.binary.windows}"; Flags: nowait runasoriginaluser; Check: IsUpdate`,
+            '',
+            '[Code]',
+            'function IsUpdate: Boolean;',
+            'begin',
+            "  Result := ExpandConstant('{param:UPDATE|no}') = 'yes';",
+            'end;',
         ];
         this._saveFile(file, content.join(eol), false);
         return file;

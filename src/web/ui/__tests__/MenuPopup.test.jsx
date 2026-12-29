@@ -1263,6 +1263,106 @@ describe('menu popup: updates of the connectors and the interface', () => {
     });
 });
 
+describe('menu popup: updates of the application', () => {
+    // the application that the Windows installer put there; `answers` replaces what the shell says
+    function installedBridge(answers = {}) {
+        const bridge = installBridge();
+        bridge.installer = {
+            current: vi.fn(async () => '1.7.0'),
+            check: vi.fn(async () => ({
+                disabled: false,
+                available: true,
+                current: '1.7.0',
+                latest: '1.8.0',
+            })),
+            apply: vi.fn(async () => ({ stage: 'updated', version: '1.8.0' })),
+            restart: vi.fn(async () => undefined),
+            ...answers,
+        };
+        return bridge;
+    }
+
+    const section = () => screen.getByText(/^Application:/).parentElement.parentElement;
+    const status = () => within(section()).getByRole('status').textContent;
+    const button = (name) => within(section()).findByRole('button', { name });
+
+    afterEach(() => {
+        if (window.hakuneko) {
+            delete window.hakuneko.installer;
+        }
+    });
+
+    it('should not be there where the application cannot update itself', async () => {
+        const bridge = installedBridge({ current: vi.fn(async () => null) });
+        await openMenu();
+        await act(async () => undefined);
+        expect(screen.queryByText(/^Application:/)).toBeNull();
+        expect(bridge.installer.check).not.toHaveBeenCalled();
+    });
+
+    it('should look for a newer version by itself, and say when there is none', async () => {
+        installedBridge({
+            check: vi.fn(async () => ({
+                disabled: false,
+                available: false,
+                current: '1.7.0',
+                latest: '1.7.0',
+            })),
+        });
+        await openMenu();
+        expect((await screen.findByText(/^Application:/)).textContent).toBe('Application: 1.7.0');
+        await waitFor(() => expect(status()).toBe('RakKomik is up to date.'));
+    });
+
+    it('should download the installer with its steps, and ask before it closes the application', async () => {
+        let proceed = null;
+        const bridge = installedBridge({
+            apply: vi.fn(async () => {
+                bridge.emit('installer-progress', {
+                    stage: 'downloading',
+                    version: '1.8.0',
+                    received: 52428800,
+                    total: 104857600,
+                });
+                await new Promise((resolve) => (proceed = resolve));
+                return { stage: 'updated', version: '1.8.0' };
+            }),
+        });
+        await openMenu();
+        await screen.findByText(/^Application:/);
+        await waitFor(() => expect(status()).toBe('A newer version is available: 1.8.0.'));
+        fireEvent.click(await button('Update now'));
+        await waitFor(() => expect(status()).toBe('Downloading: 50.0 MB of 100.0 MB'));
+        expect(within(section()).getByRole('progressbar').value).toBe(50);
+        await act(async () => proceed());
+        await waitFor(() => expect(status()).toMatch(/^Downloaded and verified\./));
+        // it is downloaded, not installed
+        expect(screen.getByText(/^Application:/).textContent).toBe('Application: 1.7.0');
+
+        fireEvent.click(await button('Install now'));
+        const question = screen.getByRole('dialog', { name: 'Install the update now?' });
+        expect(question.textContent).toMatch(/Windows asks for the permission/);
+        fireEvent.click(within(question).getByRole('button', { name: 'Later' }));
+        expect(bridge.installer.restart).not.toHaveBeenCalled();
+        fireEvent.click(await button('Install now'));
+        fireEvent.click(screen.getByRole('button', { name: 'Install' }));
+        await waitFor(() => expect(bridge.installer.restart).toHaveBeenCalledTimes(1));
+    });
+
+    it('should say why the installer did not start, and offer to try again', async () => {
+        installedBridge({
+            restart: vi.fn(async () => ({ stage: 'failed', message: 'spawn EACCES' })),
+        });
+        await openMenu();
+        await screen.findByText(/^Application:/);
+        fireEvent.click(await button('Update now'));
+        fireEvent.click(await button('Install now'));
+        fireEvent.click(screen.getByRole('button', { name: 'Install' }));
+        await waitFor(() => expect(status()).toBe('The update failed: spawn EACCES'));
+        expect(await button('Try again')).toBeTruthy();
+    });
+});
+
 describe('menu popup for the keyboard and the screen reader', () => {
     it('should be a modal dialog named Menu, with the parts under headings and the views as navigation', async () => {
         await openMenu({ groups: [group('General', setting({ label: 'Name' }))] });

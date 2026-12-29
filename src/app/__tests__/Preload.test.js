@@ -73,6 +73,10 @@ const TABLE = [
     ['update.check', [], 'rakkomik:update:check'],
     ['update.apply', [], 'rakkomik:update:apply'],
     ['update.restart', [], 'rakkomik:update:restart'],
+    ['installer.current', [], 'rakkomik:installer:current'],
+    ['installer.check', [], 'rakkomik:installer:check'],
+    ['installer.apply', [], 'rakkomik:installer:apply'],
+    ['installer.restart', [], 'rakkomik:installer:restart'],
     [
         'notification.show',
         ['Downloads finished', '2 chapter(s) downloaded.'],
@@ -153,6 +157,7 @@ describe('preload', () => {
                 pdf: ['render'],
                 presence: ['clearAndDestroy', 'ensureStarted', 'setActivity'],
                 update: ['apply', 'check', 'current', 'restart'],
+                installer: ['apply', 'check', 'current', 'restart'],
                 notification: ['show'],
                 on: 'function',
                 send: 'function',
@@ -322,6 +327,7 @@ describe('preload', () => {
                 'PdfBridge',
                 'FetchWindowManager',
                 'UpdateBridge',
+                'InstallerUpdater',
             ];
             for (const name of bridges) {
                 const Bridge = require(`../${name}`);
@@ -344,6 +350,7 @@ describe('preload', () => {
             'close',
             'quit',
             'update-progress',
+            'installer-progress',
         ];
 
         it.each(ALLOWED)('should subscribe to %s', (channel) => {

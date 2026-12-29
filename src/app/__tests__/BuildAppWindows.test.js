@@ -74,6 +74,8 @@ describe('the Inno Setup script that a Windows host writes', () => {
             '[Files]',
             '[UninstallDelete]',
             '[Icons]',
+            '[Run]',
+            '[Code]',
         ]);
     });
 
@@ -126,6 +128,18 @@ describe('the Inno Setup script that a Windows host writes', () => {
         const images = fs.readdirSync(path.join(REPOSITORY, 'redist', 'iss'));
         expect(images.filter((file) => /^wizard-image-.*\.bmp$/.test(file))).toHaveLength(7);
         expect(images.filter((file) => /^wizard-small-.*\.png$/.test(file))).toHaveLength(7);
+    });
+
+    it('should start the application again, as the user, only when the application updates itself', () => {
+        const { lines } = script('64');
+        expect(lines).toContain(
+            `Filename: "{app}\\${config.binary.windows}"; Flags: nowait runasoriginaluser; Check: IsUpdate`,
+        );
+        // the parameter that src/app/InstallerUpdater.js gives to the installer
+        expect(lines).toContain("  Result := ExpandConstant('{param:UPDATE|no}') = 'yes';");
+        expect(
+            fs.readFileSync(path.join(REPOSITORY, 'src', 'app', 'InstallerUpdater.js'), 'utf8'),
+        ).toContain("'/UPDATE=yes'");
     });
 
     it('should show the modern look of the wizard, light or dark as Windows is', () => {

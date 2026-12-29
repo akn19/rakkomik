@@ -7,6 +7,8 @@ import {
     isReaderEnabled,
     subscribeSettings,
 } from './engine.js';
+import { newerApplication } from './updates.js';
+import { useToast } from './notify.jsx';
 import { SelectionProvider } from './selection.jsx';
 import { ConfirmDialog } from './dialog.jsx';
 import MangaPanel from './MangaPanel.jsx';
@@ -103,6 +105,7 @@ export default function Shell() {
     const [menuOpen, setMenuOpen] = React.useState(false);
     const [confirmQuit, setConfirmQuit] = React.useState(false);
     const menuId = React.useId();
+    const { notify } = useToast();
     const readerEnabled = React.useSyncExternalStore(subscribeSettings, isReaderEnabled);
     // The page viewer fills the whole content pane; other views keep a gutter.
     const onReader = useLocation().pathname === '/reader';
@@ -118,6 +121,17 @@ export default function Shell() {
             }),
         [],
     );
+
+    // An application that can update itself says once, when it starts, that there is a newer one. Without an answer (no
+    // network) there is nothing to say: the menu tells it when it is asked.
+    React.useEffect(() => {
+        newerApplication().then(
+            (version) =>
+                version &&
+                notify(`RakKomik ${version} is available: open the menu to install it.`, 'info'),
+            () => undefined,
+        );
+    }, [notify]);
 
     const toggleTheme = () => {
         const next = !dark;

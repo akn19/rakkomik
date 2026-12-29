@@ -1,58 +1,64 @@
-// Updates of the web part (connectors and user interface) from the menu, through the shell of the application
-// (UpdateBridge of src/app). An older shell cannot do it: it installs an update when the application starts.
+// Updates from the menu, through the shell of the application (src/app): of the web part (connectors and user interface,
+// UpdateBridge) and, where the Windows installer put it, of the application itself (InstallerUpdater). An older shell
+// has only the first or none: it installs an update of the web part when the application starts.
 
 const shell = () => (typeof window !== 'undefined' ? window.hakuneko : undefined);
 
 /**
- * Whether the shell can look for an update and install it while the application runs.
+ * One of the two kinds of updates.
+ * @param {string} name of its calls on the bridge of the shell
+ * @param {string} channel its steps arrive on
  */
-export function canUpdateWebPart() {
-    const bridge = shell();
-    return !!(bridge && bridge.update && typeof bridge.on === 'function');
+function updatesOf(name, channel) {
+    const listeners = new Set();
+    let subscribed = null;
+    return {
+        /** Whether the shell can look for an update and install it while the application runs. */
+        isSupported() {
+            const bridge = shell();
+            return !!(bridge && bridge[name] && typeof bridge.on === 'function');
+        },
+        /** @returns {Promise<string|null>} the version that is installed */
+        current: () => shell()[name].current(),
+        /** @returns {Promise<{ disabled: boolean, available: boolean, current?: string, latest?: string, error?: string }>} */
+        check: () => shell()[name].check(),
+        /**
+         * Download and verify the newest version (the web part is installed with that).
+         * @param {function(object)} onStep told every step (see Updater.updateCache of src/app)
+         * @returns {Promise<object>} the last step: `updated`, `current`, `disabled` or `failed`
+         */
+        async apply(onStep) {
+            const bridge = shell();
+            // the steps arrive as events, and the bridge cannot unsubscribe: it is subscribed once
+            if (subscribed !== bridge) {
+                bridge.on(channel, (step) => listeners.forEach((listener) => listener(step)));
+                subscribed = bridge;
+            }
+            listeners.add(onStep);
+            try {
+                return await bridge[name].apply();
+            } finally {
+                listeners.delete(onStep);
+            }
+        },
+        /** Reload the window onto the new web part, or run the installer, which closes and starts the application. */
+        restart: () => shell()[name].restart(),
+    };
 }
 
-/**
- * @returns {Promise<string|null>} the version of the web part that is installed
- */
-export function installedWebPart() {
-    return shell().update.current();
-}
+export const webPartUpdates = updatesOf('update', 'update-progress');
+export const applicationUpdates = updatesOf('installer', 'installer-progress');
 
 /**
- * @returns {Promise<{ disabled: boolean, available: boolean, current?: string, latest?: string, error?: string }>}
+ * The newer version of the application that can be installed from the menu, if there is one.
+ * @returns {Promise<string|null>}
  */
-export function checkWebPartUpdate() {
-    return shell().update.check();
-}
-
-let subscribed = null;
-const listeners = new Set();
-
-/**
- * Download, verify and install the newest web part.
- * @param {function(object)} onStep told every step (see Updater.updateCache of src/app)
- * @returns {Promise<object>} the last step: `updated`, `current`, `disabled` or `failed`
- */
-export async function installWebPartUpdate(onStep) {
-    const bridge = shell();
-    // the steps arrive as events, and the bridge cannot unsubscribe: it is subscribed once
-    if (subscribed !== bridge) {
-        bridge.on('update-progress', (step) => listeners.forEach((listener) => listener(step)));
-        subscribed = bridge;
+export async function newerApplication() {
+    if (!applicationUpdates.isSupported()) {
+        return null;
     }
-    listeners.add(onStep);
-    try {
-        return await bridge.update.apply();
-    } finally {
-        listeners.delete(onStep);
-    }
-}
-
-/**
- * Reload the window onto the web part that was installed.
- */
-export function restartWebPart() {
-    return shell().update.restart();
+    const answer = await applicationUpdates.check();
+    return answer.available ? answer.latest : null;
 }
 
 /**

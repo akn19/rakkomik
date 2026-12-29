@@ -573,6 +573,13 @@ module.exports = class ElectronBootstrap {
     }
 
     /**
+     * End the application without asking the window (see InstallerUpdater).
+     */
+    quit() {
+        this._mainWindowQuitHandler();
+    }
+
+    /**
      * Exit the application forcefully without raising the close event handler
      */
     _mainWindowQuitHandler() {

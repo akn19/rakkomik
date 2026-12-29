@@ -329,3 +329,38 @@ describe('names and landmarks for the screen reader', () => {
         ).toEqual(['Manga List', 'Chapter List']);
     });
 });
+
+describe('a newer version of the application', () => {
+    const installer = (check) => {
+        bridge.installer = {
+            current: vi.fn(),
+            check: vi.fn(check),
+            apply: vi.fn(),
+            restart: vi.fn(),
+        };
+    };
+
+    it('should be announced once when the application starts', async () => {
+        installer(async () => ({ available: true, current: '1.7.0', latest: '1.8.0' }));
+        await renderShell();
+        expect(
+            await screen.findByText('RakKomik 1.8.0 is available: open the menu to install it.'),
+        ).toBeTruthy();
+        expect(bridge.installer.check).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['there is none', async () => ({ available: false, current: '1.7.0', latest: '1.7.0' })],
+        [
+            'the application cannot update itself',
+            async () => ({ disabled: true, available: false }),
+        ],
+        ['the release cannot be asked for', async () => ({ error: 'offline' })],
+        ['the shell refuses', async () => Promise.reject(new Error('no handler'))],
+    ])('should not be mentioned when %s', async (name, check) => {
+        installer(check);
+        await renderShell();
+        await act(async () => undefined);
+        expect(screen.queryByText(/is available: open the menu/)).toBeNull();
+    });
+});

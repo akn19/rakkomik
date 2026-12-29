@@ -59,6 +59,11 @@ runners of macOS built it; there is none for Intel Macs). The _Build Desktop Ins
 workflow builds them on demand, and they can be built locally, see
 [Building the installers](docs/development.md#building-the-installers).
 
+**Updates:** on Windows, RakKomik that was installed with the installer updates itself: it says when a newer version is
+there, and _Menu_ › _Updates_ downloads, verifies and installs it (from the version after 1.6.0 on). The portable `.zip`
+and the packages of the other systems are replaced by hand or by the package manager. The connectors and the interface
+are updated on every system when RakKomik starts.
+
 The installers are not signed with a certificate, so Windows and macOS warn before the first start. On Windows choose
 _More info_ and then _Run anyway_. On macOS open the application with a right click and _Open_, or remove the
 quarantine mark once: `xattr -dr com.apple.quarantine /Applications/RakKomik.app`.
