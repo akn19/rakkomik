@@ -40,9 +40,10 @@ build, or a run from the Actions tab on a branch) carries the version that the f
 
 1. checks the form of the tag, and waits for the latest runs of `ci.yml` and `security.yml` of the tagged commit
    (pushed to a branch, not only docs): it stops when one did not pass, or when CI did not run for the commit;
-2. builds the installers from the tag (it calls `build-app.yml`: a runner of Windows, two of Linux for the Debian and
-   the RPM packages, and the official Arch Linux image), and the end-to-end tests run on the package of each runner. The
-   installers of macOS are built at the same time on their own, and the release does not wait for them: when they are
+2. builds the installers from the tag (it calls `build-app.yml`: a runner of each architecture for Windows and for the
+   Debian packages, one for the RPM packages, and the official Arch Linux image), and tries them: the end-to-end tests
+   run on the packages, on Windows the installer installs, updates and starts the application, and the Debian and the
+   RPM package are installed, upgraded and removed (`scripts/test-linux-package.sh`, the RPM in a container of Fedora). The installers of macOS are built at the same time on their own, and the release does not wait for them: when they are
    built they are added to the release (job "macOS installers (optional)"), otherwise the run says so and a run by hand
    with the tag and the platforms `macos` adds them later (it builds only those);
 3. only when all of them succeeded, writes the release notes with git-cliff from the conventional commit messages
@@ -51,7 +52,9 @@ build, or a run from the Actions tab on a branch) carries the version that the f
    those notes and the installers (or updates it), as the latest release when its tag is the newest `vX.Y.Z` tag (a new
    tag is; publishing an older tag again leaves the latest release as it is), which the rolling `web-<channel>`
    releases of the web part must not take over: `.exe` and `.zip` for Windows and `.deb` and `.rpm` for Linux, each for
-   x86-64 and ARM64, a `.dmg` for macOS on Apple Silicon (when it was built), and one `.pkg.tar.zst` for Arch Linux (the same package for every architecture, it runs
+   x86-64 and ARM64, `windows-update.json` (signed with the key of the web part by `scripts/windows-update.js`), from which
+   the applications that are installed on Windows [update themselves](architecture.md#updates-of-the-application-on-windows),
+   a `.dmg` for macOS on Apple Silicon (when it was built), and one `.pkg.tar.zst` for Arch Linux (the same package for every architecture, it runs
    on the `electron` package of the system). A failed check or installer leaves no release behind (but macOS, which is
    optional);
 4. publishes [the AUR package](#aur-package) `rakkomik-bin`, when that is switched on and the release is the latest one;

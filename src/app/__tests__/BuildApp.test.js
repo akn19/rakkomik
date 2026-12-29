@@ -87,10 +87,10 @@ describe.skipIf(process.platform === 'win32')('the maintainer scripts of the DEB
         const postrm = fs.readFileSync(script('postrm'), 'utf8');
         expect(postinst.startsWith('#!/bin/sh\nset -e')).toBe(true);
         expect(postinst).toContain(
-            `if [ ! -f ${symbolic} ] ; then ln -s ${binary} ${symbolic} ; fi`,
+            `if [ ! -e ${symbolic} ] ; then ln -sf ${binary} ${symbolic} ; fi`,
         );
         expect(postrm.startsWith('#!/bin/sh\nset -e')).toBe(true);
-        expect(postrm).toContain(`if [ -f ${symbolic} ] ; then rm -f ${symbolic} ; fi`);
+        expect(postrm).toContain(`if [ -L ${symbolic} ] ; then rm -f ${symbolic} ; fi`);
     });
 
     it('should not make the other files executable', () => {
@@ -1069,9 +1069,11 @@ describe.skipIf(process.platform === 'win32')('the files of the Linux packages',
                 `%dir /usr/lib/${config.name.package}/`,
                 ...files,
                 '%post',
-                `if [ ! -f ${symbolic} ] ; then ln -s ${binary} ${symbolic} ; fi`,
+                `if [ ! -e ${symbolic} ] ; then ln -sf ${binary} ${symbolic} ; fi`,
                 '%postun',
-                `if [ -f ${symbolic} ] ; then rm -f ${symbolic} ; fi`,
+                `if [ "$1" -eq 0 ] ; then if [ -L ${symbolic} ] ; then rm -f ${symbolic} ; fi ; fi`,
+                '%posttrans',
+                `if [ ! -e ${symbolic} ] ; then ln -sf ${binary} ${symbolic} ; fi`,
             ]);
         });
 
@@ -1109,7 +1111,7 @@ describe.skipIf(process.platform === 'win32')('the files of the Linux packages',
         ).toContain(`Exec=${installed}/${config.binary.linux}`);
         expect(
             fs.readFileSync(path.join(packager._dirBuildRoot, 'DEBIAN', 'postinst'), 'utf8'),
-        ).toContain(`ln -s ${installed}/${config.binary.linux} /usr/bin/${config.name.package} ;`);
+        ).toContain(`ln -sf ${installed}/${config.binary.linux} /usr/bin/${config.name.package} ;`);
         expect(specification).toContain(`%dir ${installed}/`);
     });
 

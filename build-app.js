@@ -517,11 +517,11 @@ class ElectronPackagerLinux extends ElectronPackager {
     }
 
     /**
-     *
+     * What the scripts of the packages do for the command of the application, the link in /usr/bin. When a package is
+     * removed its files are gone before its script runs: the link then leads nowhere, which `-f` and `-e` take for no
+     * file (`-L` looks at the link itself).
      */
-    _createPostScript(name) {
-        console.log(`Creating PostScript '${name}' ...`);
-        let file = path.join(this._dirBuildRoot, 'DEBIAN', name);
+    get _commandLink() {
         let symbolic = path.join('/usr', 'bin', this._configuration.name.package);
         let binary = path.join(
             '/usr',
@@ -529,6 +529,18 @@ class ElectronPackagerLinux extends ElectronPackager {
             this._configuration.name.package,
             this._configuration.binary.linux,
         );
+        return {
+            create: `if [ ! -e ${symbolic} ] ; then ln -sf ${binary} ${symbolic} ; fi`,
+            remove: `if [ -L ${symbolic} ] ; then rm -f ${symbolic} ; fi`,
+        };
+    }
+
+    /**
+     *
+     */
+    _createPostScript(name) {
+        console.log(`Creating PostScript '${name}' ...`);
+        let file = path.join(this._dirBuildRoot, 'DEBIAN', name);
         let content = [
             '#!/bin/sh',
             'set -e',
@@ -536,10 +548,11 @@ class ElectronPackagerLinux extends ElectronPackager {
             '#if [ -x /usr/bin/update-menus ] ; then update-menus ; fi',
         ];
         if (name === 'postinst') {
-            content.push(`if [ ! -f ${symbolic} ] ; then ln -s ${binary} ${symbolic} ; fi`);
+            content.push(this._commandLink.create);
         }
         if (name === 'postrm') {
-            content.push(`if [ -f ${symbolic} ] ; then rm -f ${symbolic} ; fi`);
+            // an upgrade runs this before the postinst of the new version, which makes the link again
+            content.push(this._commandLink.remove);
         }
         // dpkg-deb refuses a maintainer script that is not executable
         this._saveFile(file, content.join(eol), false, 0o755);
@@ -561,13 +574,6 @@ class ElectronPackagerLinux extends ElectronPackager {
     async _createSpecsRPM() {
         console.log('Creating RPM Specification File ...');
         let file = path.join('build', 'specfile.spec');
-        let symbolic = path.join('/usr', 'bin', this._configuration.name.package);
-        let binary = path.join(
-            '/usr',
-            'lib',
-            this._configuration.name.package,
-            this._configuration.binary.linux,
-        );
         let content = [
             'Name: ' + this._configuration.name.package,
             'Version: ' + this._configuration.version,
@@ -593,10 +599,16 @@ class ElectronPackagerLinux extends ElectronPackager {
                 `cd "${this._dirBuildRoot}" && find usr -type f -exec echo /{} \\;`,
             ),
             '%post',
-            `if [ ! -f ${symbolic} ] ; then ln -s ${binary} ${symbolic} ; fi`,
+            this._commandLink.create,
             '',
+            // rpm runs the %postun of the old version after the %post of the new one: only the last version that goes
+            // (`$1` counts those that stay) takes the link with it
             '%postun',
-            `if [ -f ${symbolic} ] ; then rm -f ${symbolic} ; fi`,
+            `if [ "$1" -eq 0 ] ; then ${this._commandLink.remove} ; fi`,
+            '',
+            // runs after all of that: the versions up to 1.6.0 remove the link when they are replaced
+            '%posttrans',
+            this._commandLink.create,
         ];
         this._saveFile(file, content.join(eol), false);
         return file;

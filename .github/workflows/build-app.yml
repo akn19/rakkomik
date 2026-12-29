@@ -113,6 +113,41 @@ jobs:
       - name: Test the packaged application
         if: matrix.packages != 'rpm'
         run: pnpm run test:package
+      # The packages themselves, with the package manager that they are for: installed, upgraded from an earlier release and
+      # removed. Fedora has no runner, so the RPM of the runner's architecture goes into its container
+      - name: Test the installation (Debian package)
+        if: matrix.packages == 'deb'
+        run: sudo scripts/test-linux-package.sh build/*.deb
+      - name: Test the installation (RPM package, Fedora)
+        if: matrix.packages == 'rpm'
+        run: docker run --rm -v "$PWD:/work:ro" -w /work registry.fedoraproject.org/fedora:latest scripts/test-linux-package.sh build/*_linux_amd64.rpm
+      # The installer itself, on the system that it is for: it installs and starts nothing on its own, and run the way the
+      # application runs it for an update (src/app/InstallerUpdater.js) it installs over that and starts the application
+      - name: Test the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-Item 'build/*_windows-setup_*.exe').FullName
+          $folder = Join-Path $env:ProgramFiles 'RakKomik'
+          function Install([string[]] $arguments) {
+            $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru
+            $null = $process.Handle
+            if (-not $process.WaitForExit(300000)) { throw 'The installer did not end' }
+            if ($process.ExitCode -ne 0) { throw "The installer ended with $($process.ExitCode)" }
+            foreach ($file in 'rakkomik.exe', 'unins000.exe') {
+              if (-not (Test-Path (Join-Path $folder $file))) { throw "There is no $file in $folder" }
+            }
+          }
+          function Find-Application { Get-Process -Name rakkomik -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$folder\*" } }
+          Install '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'
+          Start-Sleep -Seconds 3
+          if (Find-Application) { throw 'A plain installation started the application' }
+          Install '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CLOSEAPPLICATIONS', '/UPDATE=yes'
+          for ($i = 0; $i -lt 30 -and -not (Find-Application); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Find-Application)) { throw 'The update did not start the application again' }
+          Find-Application | Stop-Process -Force
+          Write-Output "$(Split-Path $setup -Leaf) installs, updates and starts the application"
       # what Playwright keeps of the failed tests (traces, screenshots: `outputDir`, test-results/ by default). Not
       # `installers-*`: release.yml downloads every artifact of that name into the release
       - name: Keep the results of the failed end-to-end tests
