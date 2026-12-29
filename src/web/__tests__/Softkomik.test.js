@@ -180,6 +180,16 @@ describe('a manga of Softkomik', () => {
         ).rejects.toThrow(/could not be decrypted, the website changed its key/);
     });
 
+    // one time in 256 the padding is right by chance, and the wrong key decrypts the data to garbage
+    it('should say so as well when the data decrypts to something that is no JSON', async () => {
+        site(async () => page({ _stk: await opensslAesEncrypt('\ufffd%\ufffd', KEY) }));
+        await expect(
+            new Softkomik()._getMangaFromURI(
+                new URL('https://softkomik.app/lookism-bahasa-indonesia'),
+            ),
+        ).rejects.toThrow(/could not be decrypted, the website changed its key/);
+    });
+
     it('should not take a page of the website for a manga', async () => {
         site(() => page({}));
         await expect(

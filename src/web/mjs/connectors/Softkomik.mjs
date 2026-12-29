@@ -110,15 +110,14 @@ export default class Softkomik extends Connector {
         if (!props._stk) {
             return props;
         }
-        let text;
         try {
-            text = await opensslAesDecrypt(props._stk, PAGE_PROPS_KEY);
+            // a wrong key mostly ends in a bad padding, but one time in 256 it decrypts to something that is no JSON
+            return JSON.parse(await opensslAesDecrypt(props._stk, PAGE_PROPS_KEY));
         } catch (error) {
             throw new Error(
                 `The data of ${this.label} could not be decrypted, the website changed its key (${error.message})`,
             );
         }
-        return JSON.parse(text);
     }
 
     _slugOf(path) {
