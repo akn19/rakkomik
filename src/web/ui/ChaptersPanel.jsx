@@ -12,7 +12,12 @@ import {
     subscribeChapterStatus,
     cancelChapterDownload,
 } from './engine.js';
-import { fetchChapterList, addChapterDownloads } from './queries.js';
+import {
+    fetchChapterList,
+    refreshChapterList,
+    addChapterDownloads,
+    queryClient,
+} from './queries.js';
 import { useSelection } from './selection.jsx';
 import { useToast } from './notify.jsx';
 import { ConfirmDialog } from './dialog.jsx';
@@ -123,7 +128,7 @@ export default function ChaptersPanel({ readerEnabled }) {
         manga: openMangaId,
         chapter: openChapterId,
     } = useSearch({ strict: false });
-    const { connectorId, manga, setChapterOrder } = useSelection();
+    const { connectorId, manga, mangaPick, setChapterOrder } = useSelection();
     const [pattern, setPattern] = React.useState('');
     const [language, setLanguage] = React.useState('');
     const [sort, setSort] = React.useState('none');
@@ -133,12 +138,47 @@ export default function ChaptersPanel({ readerEnabled }) {
     const headingId = React.useId();
     const { notify } = useToast();
 
+    // the key of the reader is made from the address, which holds text: ids that are numbers must make the same key
+    const chaptersKey = React.useMemo(
+        () => ['chapters', connectorId, manga && String(manga.id)],
+        [connectorId, manga],
+    );
     const chaptersQuery = useQuery({
-        // the key of the reader is made from the address, which holds text: ids that are numbers must make the same key
-        queryKey: ['chapters', connectorId, manga && String(manga.id)],
+        queryKey: chaptersKey,
+        // the first pick of a manga asks its website; a change of the status of a download reads the list again from the
+        // engine, without asking the website
         queryFn: () => fetchChapterList(manga),
         enabled: !!manga,
     });
+
+    // Every other pick of a manga (a click on its title, also when it is selected already) asks its website again: a
+    // website deletes chapters and uploads them again, and the list keeps no old state. The list that was got stays on the
+    // screen until the new one is there.
+    const [refreshing, setRefreshing] = React.useState(false);
+    React.useEffect(() => {
+        if (!manga || queryClient.getQueryData(chaptersKey) === undefined) {
+            return undefined;
+        }
+        let current = true;
+        setRefreshing(true);
+        refreshChapterList(manga)
+            .then((list) => queryClient.setQueryData(chaptersKey, list))
+            .catch((error) => {
+                if (current) {
+                    notify(`Failed to load the chapter list: ${error.message}`, 'error');
+                }
+            })
+            .finally(() => {
+                if (current) {
+                    setRefreshing(false);
+                }
+            });
+        return () => {
+            current = false;
+            setRefreshing(false);
+        };
+        // only a pick of a manga asks again, not a new key or a new toast
+    }, [manga, mangaPick]);
     const chapters = React.useMemo(() => chaptersQuery.data || [], [chaptersQuery.data]);
     // a list that cannot be loaded would only look empty
     React.useEffect(() => {
@@ -596,7 +636,7 @@ export default function ChaptersPanel({ readerEnabled }) {
             </div>
             <StatusLine
                 message={`Chapters: ${visible.length} / ${chapters.length}`}
-                busy={!!manga && chaptersQuery.isPending}
+                busy={!!manga && (chaptersQuery.isPending || refreshing)}
                 busyTitle={manga ? `Loading chapter list (${manga.title})` : ''}
             />
             <ConfirmDialog

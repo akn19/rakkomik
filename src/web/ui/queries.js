@@ -80,6 +80,22 @@ export async function resolveChapter(connectorId, mangaId, chapterId) {
     return { manga, chapters, index };
 }
 
+/**
+ * The chapters of a manga as its website lists them now, also when they were got before: the chapters that were known stay
+ * the same objects, with their status (see Manga.refreshChapters).
+ */
+export function refreshChapterList(manga) {
+    return new Promise((resolve, reject) => {
+        manga.refreshChapters((error, chapters) => {
+            if (error || !chapters) {
+                reject(error || new Error(`Failed to load chapters for "${manga.title}"!`));
+            } else {
+                resolve(chapters);
+            }
+        });
+    });
+}
+
 export function fetchChapterList(manga) {
     return new Promise((resolve, reject) => {
         manga.getChapters((error, chapters) => {

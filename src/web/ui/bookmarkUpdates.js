@@ -1,5 +1,11 @@
 import { getEngine } from './engine.js';
-import { fetchMangaList, getConnector, queryClient, resolveManga } from './queries.js';
+import {
+    fetchMangaList,
+    getConnector,
+    queryClient,
+    refreshChapterList,
+    resolveManga,
+} from './queries.js';
 
 // websites that are asked at the same time; the bookmarks of one website are checked one after the other, so that no
 // website gets more than one request for chapters at a time
@@ -87,17 +93,11 @@ async function mangaOf(bookmark) {
     }
 }
 
-function refreshChapters(manga) {
-    return new Promise((resolve, reject) => {
-        manga.refreshChapters((error, chapters) => (error ? reject(error) : resolve(chapters)));
-    });
-}
-
 async function checkBookmark(check, bookmark) {
     let result = null;
     try {
         const manga = await mangaOf(bookmark);
-        const chapters = await refreshChapters(manga);
+        const chapters = await refreshChapterList(manga);
         // the chapter list of the manga shows the new chapters as well
         queryClient.setQueryData(['chapters', manga.connector.id, String(manga.id)], chapters);
         result = { manga, chapters };

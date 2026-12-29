@@ -755,6 +755,86 @@ describe('chapters panel', () => {
         });
     });
 
+    describe('asking the website again', () => {
+        it('should ask the website once on the first pick of a manga, and not ask it again for that', async () => {
+            const manga = mangaWith(['Chapter 1']);
+            await showManga(manga);
+            expect(manga.getChapters).toHaveBeenCalledTimes(1);
+            expect(manga.refreshChapters).not.toHaveBeenCalled();
+        });
+
+        it('should ask the website again on every other pick, also of the manga that is selected, and show what it lists now', async () => {
+            const manga = mangaWith(['Chapter 1', 'Chapter 2']);
+            const { selection } = await showManga(manga);
+            // the website deleted chapter 2, and uploaded it again with another address
+            const again = [manga.chapters[0], { ...manga.chapters[1], id: 'chapter-2-again' }];
+            manga.refreshChapters.mockImplementation((callback) => callback(null, again));
+            await act(async () => selection.current.selectManga(manga));
+            await waitFor(() => expect(manga.refreshChapters).toHaveBeenCalledTimes(1));
+            await act(async () => selection.current.selectManga(manga));
+            await waitFor(() => expect(manga.refreshChapters).toHaveBeenCalledTimes(2));
+            expect(rows()).toEqual(['Chapter 1', 'Chapter 2']);
+            expect(
+                queryClient
+                    .getQueryData(['chapters', 'site', String(manga.id)])
+                    .map((chapter) => chapter.id),
+            ).toEqual([manga.chapters[0].id, 'chapter-2-again']);
+            expect(manga.getChapters).toHaveBeenCalledTimes(1);
+        });
+
+        it('should ask the website again for a manga that is picked after another one', async () => {
+            const first = mangaWith(['First 1']);
+            const second = mangaWith(['Second 1']);
+            const { selection } = await showManga(first);
+            await select(selection, second);
+            await screen.findByText('Second 1');
+            expect(first.refreshChapters).not.toHaveBeenCalled();
+            await select(selection, first);
+            await waitFor(() => expect(first.refreshChapters).toHaveBeenCalledTimes(1));
+            await screen.findByText('First 1');
+        });
+
+        it('should keep showing the list, and say that it is busy, until the website has answered', async () => {
+            let answer = null;
+            const manga = mangaWith(['Chapter 1']);
+            const { selection } = await showManga(manga);
+            manga.refreshChapters.mockImplementation((callback) => {
+                answer = callback;
+            });
+            await act(async () => selection.current.selectManga(manga));
+            expect(rows()).toEqual(['Chapter 1']);
+            expect(spinning()).toBe(true);
+            // the engine answers with a new list, and leaves the one that it gave before as it was (Manga.refreshChapters)
+            const added = { ...manga.chapters[0], id: 'c2', title: 'Chapter 2' };
+            await act(async () => answer(null, [manga.chapters[0], added]));
+            await screen.findByText('Chapter 2');
+            expect(spinning()).toBe(false);
+        });
+
+        it('should keep the list, and say why, when the website cannot be asked again', async () => {
+            const manga = mangaWith(['Chapter 1']);
+            const { selection } = await showManga(manga);
+            manga.refreshChapters.mockImplementation((callback) =>
+                callback(new Error('site is down'), manga.chapters),
+            );
+            await act(async () => selection.current.selectManga(manga));
+            await screen.findByText('Failed to load the chapter list: site is down');
+            expect(rows()).toEqual(['Chapter 1']);
+            expect(spinning()).toBe(false);
+        });
+
+        it('should not ask the website when a download changes the status of a chapter', async () => {
+            const manga = mangaWith([{ title: 'Chapter 1', status: 'available' }]);
+            await showManga(manga);
+            manga.chapters[0].status = 'completed';
+            announceStatus(manga.chapters[0]);
+            await act(async () => queryClient.invalidateQueries({ queryKey: ['chapters'] }));
+            expect(manga.getChapters).toHaveBeenCalledTimes(2);
+            expect(manga.refreshChapters).not.toHaveBeenCalled();
+            expect(statusButtonOf('Chapter 1').getAttribute('title')).toMatch(/^DOWNLOADED/);
+        });
+    });
+
     describe('a list that cannot be loaded', () => {
         it('should say why, instead of looking like a manga without chapters', async () => {
             const manga = mangaWith(['Chapter 1']);

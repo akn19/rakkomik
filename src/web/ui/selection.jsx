@@ -10,6 +10,8 @@ const SelectionContext = React.createContext(null);
 export function SelectionProvider({ children }) {
     const [connectorId, setConnectorId] = React.useState('');
     const [manga, setManga] = React.useState(null);
+    // counts every pick of a manga, also of the one that is selected already: the chapter list asks its website again
+    const [mangaPick, setMangaPick] = React.useState(0);
     const [chapter, setChapter] = React.useState(null);
     // Filtered + sorted chapter list as shown in the panel (classic
     // getFilteredAndSortedList): the reader steps through this order.
@@ -23,6 +25,7 @@ export function SelectionProvider({ children }) {
 
     const selectManga = React.useCallback((entry) => {
         setManga(entry);
+        setMangaPick((count) => count + 1);
         setChapter(null);
     }, []);
 
@@ -31,13 +34,14 @@ export function SelectionProvider({ children }) {
             connectorId,
             selectConnector,
             manga,
+            mangaPick,
             selectManga,
             chapter,
             setChapter,
             chapterOrder,
             setChapterOrder,
         }),
-        [connectorId, selectConnector, manga, selectManga, chapter, chapterOrder],
+        [connectorId, selectConnector, manga, mangaPick, selectManga, chapter, chapterOrder],
     );
 
     return <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>;
