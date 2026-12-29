@@ -871,18 +871,11 @@ class ElectronPackagerDarwin extends ElectronPackager {
      */
     constructor(configuration) {
         super(configuration);
-        // Desktop only: x86_64 and arm64. The minimum macOS version is the one
-        // of the Electron build (the Info.plist step below keeps it).
+        // Apple Silicon (arm64) only: Apple sells no Intel Mac any more, and macOS 26 is the last version for them.
+        // The minimum macOS version is the one of the Electron build (the Info.plist step below keeps it).
         // Notarization is OPTIONAL: it needs a paid Apple Developer account;
         // without it macOS users bypass Gatekeeper manually.
         this.architectures = {
-            64: {
-                dmg: {
-                    name: 'amd64',
-                    suffix: 'macos_amd64',
-                    platform: 'darwin-x64',
-                },
-            },
             ARM64: {
                 dmg: {
                     name: 'arm64',
@@ -1098,6 +1091,9 @@ const hosts = {
     macos: 'darwin',
 };
 
+// the architectures of the option `--arch` and the keys of the packagers for them, the 64-bit one first
+const architectures = { x64: '64', arm64: 'ARM64' };
+
 /**
  * The targets of a build without any: the packages of the platform that runs it.
  * @param {string} platform
@@ -1108,13 +1104,30 @@ function defaultTargets(platform) {
 }
 
 /**
- * node build-app.js [windows] [linux | linux:deb | linux:rpm] [macos]
+ * node build-app.js [--arch=x64 | --arch=arm64] [windows] [linux | linux:deb | linux:rpm] [macos]
  * Without a target the packages of the platform that runs the build are made. The packages of Linux and macOS need
  * tools of their own platform (dpkg and rpm, hdiutil and codesign), so they can only be built there. Windows can be
- * built anywhere with bsdtar, but only a Windows host also builds the installer (Inno Setup).
- * @param {string[]} targets
+ * built anywhere with bsdtar, but only a Windows host also builds the installer (Inno Setup). Without `--arch` the
+ * packages of both architectures are made (macOS has arm64 only); with it, those of that architecture.
+ * @param {string[]} args the targets, and the option `--arch`
  */
-async function main(targets) {
+async function main(args) {
+    const targets = args.filter((arg) => !arg.startsWith('--'));
+    let wanted = Object.values(architectures);
+    for (const option of args.filter((arg) => arg.startsWith('--'))) {
+        const [, architecture] = /^--arch=(.*)$/.exec(option) || [];
+        if (!Object.hasOwn(architectures, architecture ?? '')) {
+            throw new Error(
+                `Unknown option "${option}", use --arch=${Object.keys(architectures).join(' or --arch=')}`,
+            );
+        }
+        wanted = [architectures[architecture]];
+    }
+    // the architectures of a packager that the build makes
+    const of = (Packager) =>
+        wanted.filter((architecture) =>
+            Object.hasOwn(new Packager(config).architectures, architecture),
+        );
     for (const target of targets) {
         if (!Object.hasOwn(hosts, target)) {
             throw new Error(
@@ -1127,35 +1140,43 @@ async function main(targets) {
                 `The ${target} packages can only be built on ${platform}; the "Build Desktop Installers" workflow builds them.`,
             );
         }
+        if (target === 'macos' && of(ElectronPackagerDarwin).length === 0) {
+            throw new Error('The macos packages are only built for arm64 (Apple Silicon).');
+        }
     }
     for (const target of targets) {
         if (target === 'windows') {
             let packager = new ElectronPackagerWindows(config);
             if (process.platform === 'win32') {
-                await packager.buildIS('64');
-                await packager.buildIS('ARM64');
+                for (const architecture of of(ElectronPackagerWindows)) {
+                    await packager.buildIS(architecture);
+                }
             } else {
                 console.log(
                     'Skipping the Inno Setup installers, they can only be built on Windows.',
                 );
             }
-            await packager.buildZIP('64');
-            await packager.buildZIP('ARM64');
+            for (const architecture of of(ElectronPackagerWindows)) {
+                await packager.buildZIP(architecture);
+            }
         }
         if (target === 'linux' || target === 'linux:deb') {
             let packager = new ElectronPackagerLinux(config);
-            await packager.buildDEB('64');
-            await packager.buildDEB('ARM64');
+            for (const architecture of of(ElectronPackagerLinux)) {
+                await packager.buildDEB(architecture);
+            }
         }
         if (target === 'linux' || target === 'linux:rpm') {
             let packager = new ElectronPackagerLinux(config);
-            await packager.buildRPM('64');
-            await packager.buildRPM('ARM64');
+            for (const architecture of of(ElectronPackagerLinux)) {
+                await packager.buildRPM(architecture);
+            }
         }
         if (target === 'macos') {
             let packager = new ElectronPackagerDarwin(config);
-            await packager.buildDMG('64');
-            await packager.buildDMG('ARM64');
+            for (const architecture of of(ElectronPackagerDarwin)) {
+                await packager.buildDMG(architecture);
+            }
         }
     }
 }
@@ -1173,5 +1194,11 @@ if (require.main === module) {
     process.on('unhandledRejection', (error) => {
         throw error;
     });
-    main(process.argv.length > 2 ? process.argv.slice(2) : defaultTargets(process.platform));
+    // without a target (an option alone included), the packages of the platform that runs the build
+    const args = process.argv.slice(2);
+    main(
+        args.some((arg) => !arg.startsWith('--'))
+            ? args
+            : [...args, ...defaultTargets(process.platform)],
+    );
 }

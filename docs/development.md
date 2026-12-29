@@ -36,7 +36,7 @@
 | `pnpm run build:web` | the web part in `build/web` |
 | `pnpm run build:app` | the web part, then the installers of the current platform, see [below](#building-the-installers) |
 | `pnpm run build:win` | the web part, then the Windows packages (on Linux and macOS only the portable `.zip`) |
-| `pnpm run build:mac` | the web part, then the macOS `.dmg` files (macOS only) |
+| `pnpm run build:mac` | the web part, then the macOS `.dmg` for Apple Silicon (macOS only) |
 | `pnpm run deploy:web` | publish the web part (CI only), see [releasing](releasing.md#web-part) |
 | `pnpm run icons` | regenerate every icon from `assets/icon.svg` |
 
@@ -131,14 +131,15 @@ License 1.1), not text: the icon looks the same on every machine, and neither th
 
 `pnpm run build:app` builds the web part and then the installers of the platform it runs on, from the Electron version
 that is installed. `pnpm run build:win` and `pnpm run build:mac` name the platform instead, and
-`node build-app.js <windows|linux|macos>` does the same without building the web part. Every output is x86-64 and
-ARM64 (the Arch package is one for both), named with the version of `package.json`:
+`node build-app.js <windows|linux|macos>` does the same without building the web part. The packages of Windows and
+Linux are x86-64 and ARM64 (`--arch=x64` or `--arch=arm64` builds only one of them; the Arch package is one for both),
+the `.dmg` of macOS is for Apple Silicon only, and every output is named with the version of `package.json`:
 
 | Platform | Output | Needs | Built on |
 |---|---|---|---|
 | Linux | `.deb`, `.rpm` | `fakeroot`, `dpkg`, `lintian`, `rpm`, `unzip` | Linux |
 | Windows | Inno Setup installer, portable `.zip` | [Inno Setup 7](https://jrsoftware.org/isdl.php) (installer; `ISCC` may name its `ISCC.exe`), `bsdtar` or `tar` (zip) | the installer on Windows, the zip on any host with `bsdtar` |
-| macOS | `.dmg` | `hdiutil`, `codesign` | macOS |
+| macOS | `.dmg` (Apple Silicon) | `hdiutil`, `codesign` | macOS |
 | Arch Linux | `.pkg.tar.zst` | `makepkg`, `git`, `node`, `npm` (`pnpm run build:arch`, see [below](#building-the-arch-package)) | Arch Linux, or its official container image |
 
 The portable `.zip` of Windows is the one package that can be built from another platform: on Linux install `bsdtar`

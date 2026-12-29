@@ -1,10 +1,11 @@
 # https://docs.github.com/actions/writing-workflows/workflow-syntax-for-github-actions
 #
-# Builds the installers of Windows, macOS and Linux (deb and rpm) and the package of Arch Linux, and keeps them as
-# artifacts. A push starts nothing here: release.yml calls this workflow for a tag, and it can be started by hand from
-# the Actions tab to try the packagers without a release. The code is not checked again (lint, unit tests): ci.yml
-# did that when the commit was pushed. The packages are tried before they are kept: the end-to-end tests of the
-# interface run on the package of the runner's architecture (scripts/test-package.js).
+# Builds the installers of Windows and Linux (deb and rpm) for x64 and arm64, the one of macOS for Apple Silicon (arm64)
+# and the package of Arch Linux, and keeps them as artifacts. A push starts nothing here: release.yml calls this workflow
+# for a tag, and it can be started by hand from the Actions tab to try the packagers without a release. The code is not
+# checked again (lint, unit tests): ci.yml did that when the commit was pushed. The packages are tried before they are
+# kept: the end-to-end tests of the interface run on the package of the runner's architecture (scripts/test-package.js),
+# so the packages of Windows and the Debian packages are built for each architecture on a runner of that architecture.
 # macOS is optional: its job may fail (or wait for a runner until GitHub cancels it) without failing the workflow, and
 # release.yml builds it on its own and adds it to a release that does not wait for it.
 
@@ -33,16 +34,18 @@ jobs:
       # the installers of the other systems are worth having when one packager fails
       fail-fast: false
       matrix:
-        # The systems that the run asks for (input `platforms`; a run by hand gets all of them). Linux on two runners:
-        # the Debian and the RPM packages took ten minutes one after the other; the application in them is the same, so
-        # the end-to-end tests run on the runner of the Debian packages only. macOS is optional: its job may fail without
-        # failing the workflow (see the top of this file). A matrix of `include` only is chosen whole, because `exclude`
-        # cannot take an `include` entry out.
+        # The systems that the run asks for (input `platforms`; a run by hand gets all of them). Windows and the Debian
+        # packages: a runner of each architecture (`arch`, the option --arch of build-app.js) builds and tries the
+        # packages of its own, the Arm64 runners are free for public repositories. The RPM packages hold the same
+        # application, so they are not tried, and one runner builds them for both architectures (the Debian and the RPM
+        # packages took ten minutes one after the other). macos-latest is Apple Silicon, and macOS is optional: its job may
+        # fail without failing the workflow (see the top of this file). A matrix of `include` only is chosen whole,
+        # because `exclude` cannot take an `include` entry out.
         include: >-
           ${{ fromJSON(
-            inputs.platforms == 'macos' && '[{"os":"macos-latest","optional":true}]'
-            || inputs.platforms == 'main' && '[{"os":"windows-latest"},{"os":"ubuntu-latest","target":"linux:deb","packages":"deb","tools":"fakeroot lintian unzip xvfb"},{"os":"ubuntu-latest","target":"linux:rpm","packages":"rpm","tools":"fakeroot rpm unzip"}]'
-            || '[{"os":"windows-latest"},{"os":"ubuntu-latest","target":"linux:deb","packages":"deb","tools":"fakeroot lintian unzip xvfb"},{"os":"ubuntu-latest","target":"linux:rpm","packages":"rpm","tools":"fakeroot rpm unzip"},{"os":"macos-latest","optional":true}]'
+            inputs.platforms == 'macos' && '[{"os":"macos-latest","target":"macos","optional":true}]'
+            || inputs.platforms == 'main' && '[{"os":"windows-latest","target":"windows","arch":"x64"},{"os":"windows-11-arm","target":"windows","arch":"arm64"},{"os":"ubuntu-latest","target":"linux:deb","arch":"x64","packages":"deb","tools":"fakeroot lintian unzip xvfb"},{"os":"ubuntu-24.04-arm","target":"linux:deb","arch":"arm64","packages":"deb","tools":"fakeroot lintian unzip xvfb"},{"os":"ubuntu-latest","target":"linux:rpm","packages":"rpm","tools":"fakeroot rpm unzip"}]'
+            || '[{"os":"windows-latest","target":"windows","arch":"x64"},{"os":"windows-11-arm","target":"windows","arch":"arm64"},{"os":"ubuntu-latest","target":"linux:deb","arch":"x64","packages":"deb","tools":"fakeroot lintian unzip xvfb"},{"os":"ubuntu-24.04-arm","target":"linux:deb","arch":"arm64","packages":"deb","tools":"fakeroot lintian unzip xvfb"},{"os":"ubuntu-latest","target":"linux:rpm","packages":"rpm","tools":"fakeroot rpm unzip"},{"os":"macos-latest","target":"macos","optional":true}]'
           ) }}
     name: ${{ matrix.os }}${{ matrix.packages && format(' ({0})', matrix.packages) || '' }}
     runs-on: ${{ matrix.os }}
@@ -97,11 +100,11 @@ jobs:
           if (-not (Test-Path $compiler)) { throw "There is no $compiler after the installation" }
           Write-Output "Inno Setup $((Get-Item $compiler).VersionInfo.ProductVersion) from $($release.tag_name)"
           "ISCC=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      # builds the web part first, which every installer carries, then the installers of this platform (of the half of
-      # them that `target` names: pnpm gives it to build-app.js). The step keeps the default shell of the runner, in
-      # which `tar` is the bsdtar of Windows: in Git Bash it is GNU tar, which cannot unpack the ZIP of Electron
+      # builds the web part first, which every installer carries, then the installers that `target` names, of the
+      # architecture `arch` when it is given (pnpm gives both to build-app.js). The step keeps the default shell of the
+      # runner, in which `tar` is the bsdtar of Windows: in Git Bash it is GNU tar, which cannot unpack the ZIP of Electron
       - name: Build (app)
-        run: pnpm run build:app ${{ matrix.target }}
+        run: pnpm run build:app ${{ matrix.target }} ${{ matrix.arch && format('--arch={0}', matrix.arch) || '' }}
       # Ubuntu 24.04 keeps unprivileged processes from making user namespaces, which the sandbox of Chromium needs
       # (the setuid helper of the package is not owned by root here)
       - name: Let Chromium make its sandbox (Linux)

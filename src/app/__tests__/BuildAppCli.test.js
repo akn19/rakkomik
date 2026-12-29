@@ -1,4 +1,4 @@
-// The command line of the packagers: `node build-app.js [windows] [linux] [macos]`. The function that reads it is not
+// The command line of the packagers: `node build-app.js [--arch=x64 | --arch=arm64] [windows] [linux] [macos]`. The function that reads it is not
 // exported, so the tests load the script twice over: with `main` handed out, to run it with the targets of their
 // choice, and as the entry point of a process, to see what it does with `process.argv` and with the platform.
 const config = require('../../../build-app.config');
@@ -54,7 +54,6 @@ describe('main', () => {
             ['linux', 'linux', ['buildDEB 64', 'buildDEB ARM64', 'buildRPM 64', 'buildRPM ARM64']],
             ['linux:deb', 'linux', ['buildDEB 64', 'buildDEB ARM64']],
             ['linux:rpm', 'linux', ['buildRPM 64', 'buildRPM ARM64']],
-            ['macos', 'darwin', ['buildDMG 64', 'buildDMG ARM64']],
         ])(
             'should build the packages of %s for both architectures on its own host, the 64-bit one first',
             async (target, host, expected) => {
@@ -63,6 +62,12 @@ describe('main', () => {
                 expect(calls).toEqual(expected);
             },
         );
+
+        it('should build the packages of macOS for Apple Silicon only', async () => {
+            const { main, calls } = mainOf('darwin');
+            await main(['macos']);
+            expect(calls).toEqual(['buildDMG ARM64']);
+        });
 
         it.each(['linux', 'darwin'])(
             'should build the archive of Windows on %s, and skip the installer that needs Windows',
@@ -110,8 +115,59 @@ describe('main', () => {
         });
     });
 
+    describe('the option --arch', () => {
+        it.each([
+            ['windows', 'win32', 'x64', ['buildIS 64', 'buildZIP 64']],
+            ['windows', 'win32', 'arm64', ['buildIS ARM64', 'buildZIP ARM64']],
+            ['windows', 'linux', 'arm64', ['buildZIP ARM64']],
+            ['linux', 'linux', 'x64', ['buildDEB 64', 'buildRPM 64']],
+            ['linux:deb', 'linux', 'arm64', ['buildDEB ARM64']],
+            ['linux:rpm', 'linux', 'x64', ['buildRPM 64']],
+            ['macos', 'darwin', 'arm64', ['buildDMG ARM64']],
+        ])(
+            'should build the packages of %s on %s for the architecture %s only',
+            async (target, host, architecture, expected) => {
+                const { main, calls } = mainOf(host);
+                await main([target, `--arch=${architecture}`]);
+                expect(calls).toEqual(expected);
+            },
+        );
+
+        it('should take the option before or after the targets, for all of them', async () => {
+            const { main, calls } = mainOf('linux');
+            await main(['--arch=arm64', 'windows', 'linux:deb']);
+            expect(calls).toEqual(['buildZIP ARM64', 'buildDEB ARM64']);
+        });
+
+        it('should refuse to build macOS for x64, before it builds anything', async () => {
+            const { main, calls } = mainOf('darwin');
+            await expect(main(['macos', '--arch=x64'])).rejects.toThrow(
+                'The macos packages are only built for arm64 (Apple Silicon).',
+            );
+            expect(calls).toEqual([]);
+        });
+
+        it.each([
+            '--arch=amd64',
+            '--arch=ARM64',
+            '--arch',
+            '--arch=',
+            '--help',
+            '--arch=constructor',
+        ])(
+            'should name the options that exist when it is given "%s", before it builds anything',
+            async (option) => {
+                const { main, calls } = mainOf('linux');
+                await expect(main(['linux', option])).rejects.toThrow(
+                    `Unknown option "${option}", use --arch=x64 or --arch=arm64`,
+                );
+                expect(calls).toEqual([]);
+            },
+        );
+    });
+
     describe('the arguments that it refuses', () => {
-        it.each(['android', 'Windows', '--help', '', 'windows,linux'])(
+        it.each(['android', 'Windows', '', 'windows,linux'])(
             'should name the targets that exist when it is given "%s"',
             async (target) => {
                 const { main, calls } = mainOf('linux');
@@ -188,7 +244,7 @@ describe('the entry point', () => {
     it.each([
         ['win32', ['buildIS 64', 'buildIS ARM64', 'buildZIP 64', 'buildZIP ARM64']],
         ['linux', ['buildDEB 64', 'buildDEB ARM64', 'buildRPM 64', 'buildRPM ARM64']],
-        ['darwin', ['buildDMG 64', 'buildDMG ARM64']],
+        ['darwin', ['buildDMG ARM64']],
     ])(
         'should build the packages of the platform it runs on when it has no argument (%s)',
         async (platform, expected) => {
@@ -223,6 +279,14 @@ describe('the entry point', () => {
             'buildZIP 64',
             'buildZIP ARM64',
         ]);
+    });
+
+    it('should build the packages of the platform it runs on, for the architecture of an option that comes alone', async () => {
+        const { calls } = await run({
+            platform: 'win32',
+            argv: ['node', 'build-app.js', '--arch=arm64'],
+        });
+        expect(calls).toEqual(['buildIS ARM64', 'buildZIP ARM64']);
     });
 
     it('should turn a promise that nobody handles into an uncaught exception, which ends the build with an error', async () => {

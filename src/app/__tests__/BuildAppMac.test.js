@@ -19,7 +19,7 @@ const { useTemporaryWorkingDirectory } = require('./support/toolScripts');
 const name = config.name.package;
 const product = config.name.product;
 
-function macApp(architecture = '64', options) {
+function macApp(architecture = 'ARM64', options) {
     const app = loadBuildApp({ platform: 'darwin', ...options });
     const packager = new app.ElectronPackagerDarwin(config);
     packager._architecture = packager.architectures[architecture].dmg;
@@ -39,9 +39,8 @@ function plistValues(text) {
 describe('the disk image of macOS', () => {
     useTemporaryWorkingDirectory();
 
-    it('should name each architecture for the disk image and for the Electron archive', () => {
+    it('should build for Apple Silicon only, and name the architecture for the disk image and for the Electron archive', () => {
         expect(macApp().packager.architectures).toEqual({
-            64: { dmg: { name: 'amd64', suffix: 'macos_amd64', platform: 'darwin-x64' } },
             ARM64: { dmg: { name: 'arm64', suffix: 'macos_arm64', platform: 'darwin-arm64' } },
         });
     });
@@ -158,7 +157,7 @@ describe('the disk image of macOS', () => {
                 ...config,
                 identifier: 'io.example.$&$1$$',
             });
-            packager._architecture = packager.architectures['64'].dmg;
+            packager._architecture = packager.architectures.ARM64.dmg;
             const { file } = stage(INFO_PLIST, packager);
             await packager._createPList();
             // "$&", "$1" and "$$" are kept as they are; the ampersand is written the way XML has it
@@ -173,7 +172,7 @@ describe('the disk image of macOS', () => {
                 ...config,
                 identifier: 'io.example.Rak & <Komik>',
             });
-            packager._architecture = packager.architectures['64'].dmg;
+            packager._architecture = packager.architectures.ARM64.dmg;
             const { file } = stage(INFO_PLIST, packager);
             await packager._createPList();
             expect(fs.readFileSync(file, 'utf8')).toContain(
@@ -206,10 +205,7 @@ describe('the disk image of macOS', () => {
             return { ...app, downloads };
         }
 
-        it.each([
-            ['64', 'darwin-x64'],
-            ['ARM64', 'darwin-arm64'],
-        ])(
+        it.each([['ARM64', 'darwin-arm64']])(
             'should turn the app of Electron into the app of the application (%s)',
             async (architecture, electron) => {
                 const { packager, downloads } = stage(architecture);
@@ -243,7 +239,7 @@ describe('the disk image of macOS', () => {
         );
 
         it('should replace the icon of Electron by the icon of the application, under the name that the Info.plist gives it', async () => {
-            const { packager } = stage('64');
+            const { packager } = stage('ARM64');
             await packager._bundleElectron();
             const resources = path.join(
                 packager._dirBuildRoot,
@@ -258,7 +254,7 @@ describe('the disk image of macOS', () => {
         });
 
         it('should put the background of the disk image where the script of the Finder looks for it', async () => {
-            const { packager } = stage('64');
+            const { packager } = stage('ARM64');
             await packager._bundleElectron();
             expect(
                 fs.readFileSync(
@@ -270,7 +266,7 @@ describe('the disk image of macOS', () => {
         });
 
         it('should stop when the web part is missing', async () => {
-            const { packager } = stage('64');
+            const { packager } = stage('ARM64');
             fs.rmSync(path.join('build', 'web'), { recursive: true });
             await expect(packager._bundleElectron()).rejects.toThrow(
                 `The web part is missing in "${path.join('build', 'web')}", run 'pnpm run build:web' first!`,
@@ -309,7 +305,7 @@ describe('the disk image of macOS', () => {
                         async () => undefined;
                 runner.respond = (command) =>
                     command.startsWith('hdiutil attach') ? '/dev/disk4\n' : '';
-                await packager.buildDMG('64');
+                await packager.buildDMG('ARM64');
                 const command = runner.commands.find((entry) => entry.startsWith('echo '));
                 expect(command.endsWith(' | osascript')).toBe(true);
                 // the shell reads what the command echoes, with `cat` where osascript would be
@@ -357,14 +353,11 @@ describe('the disk image of macOS', () => {
             return { ...app, events };
         }
 
-        it.each(['64', 'ARM64'])(
+        it.each(['ARM64'])(
             'should make a read-write image of the folder, lay it out in the Finder, then compress it into the final image (%s)',
             async (architecture) => {
                 const { packager, events } = dmgApp(architecture);
-                const root = path.join(
-                    'build',
-                    `${name}_${config.version}_macos_${architecture === '64' ? 'amd64' : 'arm64'}`,
-                );
+                const root = path.join('build', `${name}_${config.version}_macos_arm64`);
                 // the images of an earlier build are replaced
                 write(`${root}.dmg`, 'image of an earlier build');
                 write(`${root}.tmp.dmg`, 'image that an earlier build did not finish');
@@ -397,22 +390,22 @@ describe('the disk image of macOS', () => {
         );
 
         it('should detach the device that hdiutil attached, whatever it is called', async () => {
-            const { packager, events } = dmgApp('64', { device: '  /dev/disk17 \n' });
-            await packager.buildDMG('64');
+            const { packager, events } = dmgApp('ARM64', { device: '  /dev/disk17 \n' });
+            await packager.buildDMG('ARM64');
             expect(events).toContain('hdiutil detach "/dev/disk17"');
         });
 
         it('should build nothing when hdiutil or codesign is missing', async () => {
-            const { packager, events } = dmgApp('64', { failing: 'which codesign' });
-            await expect(packager.buildDMG('64')).rejects.toThrow(
+            const { packager, events } = dmgApp('ARM64', { failing: 'which codesign' });
+            await expect(packager.buildDMG('ARM64')).rejects.toThrow(
                 "Failed to run command 'which codesign', make sure it is correctly installed!",
             );
             expect(events).toEqual(['hdiutil info', 'which codesign']);
         });
 
         it('should stop at the command that fails, and not go on to detach or convert', async () => {
-            const { packager, events } = dmgApp('64', { failing: 'chmod' });
-            await expect(packager.buildDMG('64')).rejects.toThrow('chmod failed');
+            const { packager, events } = dmgApp('ARM64', { failing: 'chmod' });
+            await expect(packager.buildDMG('ARM64')).rejects.toThrow('chmod failed');
             expect(events.at(-1)).toBe(`chmod -Rf go-w "/Volumes/${product}"`);
         });
     });

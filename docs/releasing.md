@@ -8,7 +8,7 @@
 | `macos.yml` | the same as `ci.yml` | the unit tests on macOS, optional: neither the publishing of the web part nor a release waits for them (the runners of macOS are often not to be had for a quarter of an hour, and GitHub then cancels the job). A failure here is worth a look all the same: the tests of the configuration of macOS only run here |
 | `security.yml` | pushes to `main` and `*.*.*` branches, pull requests, every Monday | CodeQL for the JavaScript and for the workflows, and a Trivy scan of the dependencies and of the files for secrets. The results are in the Security tab. Both leave out the connectors (`src/web/mjs/connectors`): for CodeQL that is set in `.github/codeql/codeql-config.yml`, for Trivy in `skip-dirs` of the workflow |
 | `release.yml` | tags `vX.Y.Z`, by hand | waits for CI and Security of the tagged commit and stops unless they passed; the installers (the version is the tag) and their tests; only when all passed, release notes and the GitHub release with the installers; the installers of macOS, optional, added to the release when they are built; the version of the tag committed to the default branch; the AUR package when that is switched on |
-| `build-app.yml` | `release.yml`, by hand | builds the installers of Windows, macOS (optional: its job may fail without failing the workflow; input `platforms`: `all`, `main` or `macos`) and Linux (the Debian and the RPM packages on two runners, `node build-app.js linux:deb` and `linux:rpm`) and the package of Arch Linux, runs the end-to-end tests on the package of each runner (`pnpm run test:package`; for Linux on the runner of the Debian packages, the application in the RPM packages is the same), and uploads the packages as artifacts (only the `.deb`, `.rpm`, `.exe`, `.zip`, `.dmg` and `.pkg.tar.zst` files) |
+| `build-app.yml` | `release.yml`, by hand | builds the installers of Windows and Linux for x86-64 and ARM64, of macOS for Apple Silicon (optional: its job may fail without failing the workflow; input `platforms`: `all`, `main` or `macos`) and the package of Arch Linux. Windows and the Debian packages are built on a runner of each architecture (`windows-latest` and `windows-11-arm`, `ubuntu-latest` and `ubuntu-24.04-arm`, `node build-app.js <target> --arch=<x64\|arm64>`), which runs the end-to-end tests on its own package (`pnpm run test:package`); the RPM packages hold the same application and are built for both architectures on one runner without them. The packages are uploaded as artifacts (only the `.deb`, `.rpm`, `.exe`, `.zip`, `.dmg` and `.pkg.tar.zst` files) |
 
 A push builds the web part and nothing else: **installers are built for tags only** (or by hand from the Actions tab,
 to try the packagers). Nothing runs twice. The checks that are the same on every system run once, and the web part is
@@ -50,9 +50,8 @@ build, or a run from the Actions tab on a branch) carries the version that the f
    build/CI/tests, maintenance; commits that are not conventional are left out), and creates the GitHub release with
    those notes and the installers (or updates it), as the latest release when its tag is the newest `vX.Y.Z` tag (a new
    tag is; publishing an older tag again leaves the latest release as it is), which the rolling `web-<channel>`
-   releases of the web part must not take over: `.exe` and `.zip` for Windows, `.deb` and `.rpm` for Linux and `.dmg`
-   for macOS (when they were built),
-   each for x86-64 and ARM64, and one `.pkg.tar.zst` for Arch Linux (the same package for every architecture, it runs
+   releases of the web part must not take over: `.exe` and `.zip` for Windows and `.deb` and `.rpm` for Linux, each for
+   x86-64 and ARM64, a `.dmg` for macOS on Apple Silicon (when it was built), and one `.pkg.tar.zst` for Arch Linux (the same package for every architecture, it runs
    on the `electron` package of the system). A failed check or installer leaves no release behind (but macOS, which is
    optional);
 4. publishes [the AUR package](#aur-package) `rakkomik-bin`, when that is switched on and the release is the latest one;
