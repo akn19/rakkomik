@@ -3,14 +3,13 @@
     "entry": [
         "scripts/*.{js,mjs}",
         "src/app/preload.js",
-        "src/web/mjs/HakuNeko.mjs",
-        "src/web/ui/main.jsx"
+        "src/web/mjs/HakuNeko.mjs"
     ],
     "project": [
         "*.js",
         "*.mjs",
         "scripts/**/*.{js,mjs}",
-        "src/**/*.{js,mjs,jsx}"
+        "src/**/*.{js,mjs,jsx,css}"
     ],
     "ignore": [
         "src/web/mjs/connectors/**",
@@ -19,7 +18,6 @@
     "ignoreDependencies": [
         "@xhayper/discord-rpc",
         "pino",
-        "innosetup-compiler",
-        "tailwindcss"
+        "innosetup-compiler"
     ]
 }

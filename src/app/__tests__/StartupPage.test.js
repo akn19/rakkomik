@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 // The page of the window while the update is checked (App.startupPage): what it says for every step that
 // Updater.updateCache reports, and how its progress bar shows it.
-const App = require('../App');
+const { startupPage } = require('../App');
 
 function open(version = '1.2.4') {
-    const html = App.startupPage(version);
+    const html = startupPage(version);
     document.body.innerHTML = html.match(/<body>([\s\S]*?)<script>/)[1];
     (0, eval)(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
     const element = (id) => document.getElementById(id);
