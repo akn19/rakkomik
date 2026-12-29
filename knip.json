@@ -17,7 +17,6 @@
     ],
     "ignoreDependencies": [
         "@xhayper/discord-rpc",
-        "pino",
-        "innosetup-compiler"
+        "pino"
     ]
 }

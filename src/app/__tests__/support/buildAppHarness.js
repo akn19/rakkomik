@@ -90,6 +90,7 @@ function createCommandRunner() {
 function loadBuildApp({
     platform = process.platform,
     argv = ['node', 'build-app.js'],
+    env = {},
     modules = {},
     fetch,
     entry = false,
@@ -98,7 +99,7 @@ function loadBuildApp({
 } = {}) {
     const runner = createCommandRunner();
     const output = createConsole();
-    const fakeProcess = { platform, argv, on: vi.fn() };
+    const fakeProcess = { platform, argv, env, on: vi.fn() };
     const noNetwork = async (uri) => {
         throw new Error(`Unexpected network access: ${uri}`);
     };

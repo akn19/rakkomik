@@ -66,10 +66,40 @@ jobs:
       - name: Install packaging tools (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.tools }}
+      # Inno Setup 7 compiles the installers of Windows. The runner (and Chocolatey) has Inno Setup 6 only, so the newest
+      # release of 7 comes from its project, in the 64-bit edition. It is only run when its digest is the one that
+      # GitHub lists for it and its signature is valid and made by Pyrsys B.V., the company that publishes Inno Setup.
+      # build-app.js takes the compiler that ISCC names.
+      - name: Install Inno Setup 7 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $releases = Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/jrsoftware/issrc/releases?per_page=50'
+          $release = $releases | Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -match '^is-7_' } | Select-Object -First 1
+          if (-not $release) { throw 'There is no release of Inno Setup 7' }
+          $asset = $release.assets | Where-Object { $_.name -match '^innosetup-7(\.\d+)+-x64\.exe$' } | Select-Object -First 1
+          if (-not $asset) { throw "Release $($release.tag_name) has no 64-bit installer" }
+          $installer = Join-Path $env:RUNNER_TEMP $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $installer
+          $digest = 'sha256:' + (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+          if ($digest -ne $asset.digest) { throw "$($asset.name) has the digest $digest, GitHub lists $($asset.digest)" }
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Pyrsys B\.V\.(,|$)') {
+            throw "$($asset.name) is not signed by Pyrsys B.V.: $($signature.Status), $($signature.SignerCertificate.Subject)"
+          }
+          $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/ALLUSERS' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "The installer of Inno Setup ended with $($process.ExitCode)" }
+          $compiler = Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'
+          if (-not (Test-Path $compiler)) { throw "There is no $compiler after the installation" }
+          Write-Output "Inno Setup $((Get-Item $compiler).VersionInfo.ProductVersion) from $($release.tag_name)"
+          "ISCC=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       # builds the web part first, which every installer carries, then the installers of this platform (of the half of
-      # them that `target` names: pnpm gives it to build-app.js). The step keeps the default shell of the runner and
-      # runs the script through pnpm, which the Windows packager needs: in Git Bash `tar` is GNU tar, which cannot
-      # unpack the ZIP of Electron, and `innosetup-compiler` is in node_modules/.bin, which only pnpm puts on the PATH
+      # them that `target` names: pnpm gives it to build-app.js). The step keeps the default shell of the runner, in
+      # which `tar` is the bsdtar of Windows: in Git Bash it is GNU tar, which cannot unpack the ZIP of Electron
       - name: Build (app)
         run: pnpm run build:app ${{ matrix.target }}
       # Ubuntu 24.04 keeps unprivileged processes from making user namespaces, which the sandbox of Chromium needs

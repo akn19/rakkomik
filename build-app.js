@@ -676,8 +676,8 @@ class ElectronPackagerWindows extends ElectronPackager {
     async buildIS(architecture) {
         this._architecture = this.architectures[architecture].is;
 
-        // NOTE: `innosetup-compiler /?` exits non-zero by design, so probe presence instead.
-        await this._validateCommands('tar --version', 'where innosetup-compiler');
+        await this._validateCommands('tar --version');
+        const compiler = this._compilerIS();
 
         await fs.promises.rm(this._dirBuildRoot, { recursive: true, force: true });
         await this._bundleElectron(false);
@@ -685,8 +685,35 @@ class ElectronPackagerWindows extends ElectronPackager {
         // Every architecture that is built is 64-bit (there is no i386 build).
         let setup = this._createScriptIS(true);
 
-        await this._executeCommand(`innosetup-compiler "${setup}"`);
+        await this._executeCommand(`"${compiler}" "${setup}"`);
         await fs.promises.rm(setup, { recursive: true, force: true });
+    }
+
+    /**
+     * The command-line compiler of Inno Setup 7 (ISCC.exe): the one that the environment variable ISCC names, otherwise
+     * the one in the folder that its installer chooses, for all users or for the current user. Inno Setup 6 (which
+     * installs into a folder of its own, "Inno Setup 6") is not taken: the script uses directives of Inno Setup 7.
+     * @returns {string}
+     */
+    _compilerIS() {
+        const env = process.env || {};
+        const candidates = env.ISCC
+            ? [env.ISCC]
+            : [
+                  env.ProgramFiles,
+                  env['ProgramFiles(x86)'],
+                  env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs'),
+              ]
+                  .filter(Boolean)
+                  .map((folder) => path.join(folder, 'Inno Setup 7', 'ISCC.exe'));
+        const compiler = candidates.find((file) => fs.existsSync(file));
+        if (!compiler) {
+            throw new Error(
+                `Inno Setup 7 is not installed (no ${candidates.join(', ') || 'ISCC.exe in the program files'}): ` +
+                    'install it from https://jrsoftware.org/isdl.php, or name its ISCC.exe in the environment variable ISCC!',
+            );
+        }
+        return compiler;
     }
 
     /**
@@ -773,6 +800,11 @@ class ElectronPackagerWindows extends ElectronPackager {
         let architecture = this._architecture.platform.endsWith('arm64')
             ? 'arm64'
             : 'x64compatible';
+        // The installer program itself: a 64-bit one for x64 (native, with high-entropy ASLR). There is no Arm64 one:
+        // the installer of ARM64 stays a 32-bit x86 program, which every Arm64 Windows runs by emulation (an x64 one would
+        // need Windows 11).
+        let setupArchitecture = architecture === 'arm64' ? 'x86' : 'x64';
+        let images = path.join('..', 'redist', 'iss');
         let content = [
             '[Setup]',
             'AppName=' + this._configuration.name.product,
@@ -783,22 +815,32 @@ class ElectronPackagerWindows extends ElectronPackager {
             'AppPublisherURL=' + this._configuration.url,
             (is64 ? '' : ';') + 'ArchitecturesAllowed=' + architecture,
             (is64 ? '' : ';') + 'ArchitecturesInstallIn64BitMode=' + architecture,
+            'SetupArchitecture=' + setupArchitecture,
             'DisableWelcomePage=yes',
-            'DefaultDirName=' + path.join('{pf}', this._configuration.name.product),
+            // the program files of the install mode (64-bit here), {pf} is the deprecated name of the same folder
+            'DefaultDirName=' + path.join('{autopf}', this._configuration.name.product),
             'DisableProgramGroupPage=yes',
             //'DefaultGroupName=' + this._configuration.name.product,
             'DisableReadyPage=yes',
             'UninstallDisplayIcon=' + path.join('{app}', this._configuration.binary.windows),
-            //'WizardImageFile=compiler:wizmodernimage.bmp',
-            //'WizardSmallImageFile=compiler:wizmodernsmallimage.bmp',
-            'WizardImageFile=' + path.join('..', 'redist', 'iss', 'wizard.bmp'),
-            'WizardSmallImageFile=' + path.join('..', 'redist', 'iss', 'wizard-small.bmp'),
+            // the modern look, light or dark as Windows is
+            'WizardStyle=modern dynamic',
+            // an image for every size of the area at the usual DPI settings (scripts/icons.js), of which the installer
+            // shows the one that fits best: one image would be stretched, and look blurry
+            'WizardImageFile=' + path.join(images, 'wizard-image-*.bmp'),
+            'WizardSmallImageFile=' + path.join(images, 'wizard-small-*.png'),
             'OutputDir=.',
             'OutputBaseFilename=' + path.basename(this._dirBuildRoot),
             'ChangesEnvironment=yes',
             // one LZMA2 stream at the highest level over all files: the thousand connectors and icons compress together
             'Compression=lzma2/ultra64',
             'SolidCompression=yes',
+            // a dictionary of 256 MB instead of the 64 MB of ultra64: 0.75 % smaller (measured with the 340 MB of the
+            // amd64 package), for 256 MB of memory while it installs and about 3 GB while it compiles
+            'LZMADictionarySize=262144',
+            // the block of the installer that holds the wizard images and the list of the files: 80 KB smaller than at the
+            // normal level
+            'InternalCompressLevel=ultra64',
             '',
             '[Tasks]',
             'Name: shortcuts; Description: "All"; GroupDescription: "Create Shortcuts:";',

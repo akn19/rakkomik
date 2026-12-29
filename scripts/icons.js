@@ -2,7 +2,7 @@
  * Regenerates every icon and image that is derived from the application logo
  * (`assets/icon.svg`, a bookcase with manga and light novels):
  * - Linux:   hicolor PNGs of the deb and rpm skeletons (`redist/{deb,rpm}/usr/share/icons`)
- * - Windows: installer icon + wizard bitmaps (`redist/iss`)
+ * - Windows: installer icon + wizard images (`redist/iss`)
  * - macOS:   `.icns` + DMG background (`redist/macos`)
  * - Web UI:  logos and tray icons (`src/web/img`)
  *
@@ -10,7 +10,7 @@
  * (`xvfb-run pnpm run icons` on a headless machine). Run with `pnpm run icons`
  * and commit the result: the generated files are what the packagers consume.
  */
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, nativeImage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -20,8 +20,23 @@ const NAME = 'rakkomik';
 const PRODUCT = 'RakKomik';
 const TAGLINE = 'Manga and comic downloader';
 
-// the largest image is limited by the window (and the window by the screen)
+// the size of the window, at least: the screen limits its height, so a taller picture is captured in slices
 const CANVAS = 512;
+// The images of the wizard of the Windows installer, in the sizes of their areas at 100, 125, 150, 175, 200, 225 and 250 %
+// DPI (Inno Setup 7, help of WizardImageFile and WizardSmallImageFile): the installer shows the one that fits best, where
+// a single image would be stretched, and look blurry.
+const WIZARD_IMAGES = [
+    [202, 386],
+    [269, 515],
+    [336, 643],
+    [403, 772],
+    [430, 824],
+    [498, 953],
+    [534, 1022],
+];
+const WIZARD_SMALL_IMAGES = [58, 77, 97, 116, 124, 143, 159];
+// the wizard image is laid out for this width, and zoomed to the width of each size
+const WIZARD_LAYOUT_WIDTH = 164;
 // single quotes: the value is used inside double-quoted style attributes
 const FONT = "'Segoe UI', 'Helvetica Neue', Arial, system-ui, sans-serif";
 const NAVY = ['#34497f', '#16213f'];
@@ -128,8 +143,8 @@ async function main() {
     const logo = 'data:image/svg+xml;base64,' + fs.readFileSync(SOURCE).toString('base64');
     const win = new BrowserWindow({
         show: false,
-        width: CANVAS,
-        height: CANVAS,
+        width: Math.max(CANVAS, ...WIZARD_IMAGES.map(([width]) => width)),
+        height: Math.max(CANVAS, ...WIZARD_IMAGES.map(([, height]) => height)),
         useContentSize: true,
         frame: false,
         transparent: true,
@@ -143,21 +158,38 @@ async function main() {
             ),
     );
 
-    /** Render HTML in the top-left corner of the window and capture `width` x `height` pixels of it. */
+    /**
+     * Render HTML in the top-left corner of the window and capture `width` x `height` pixels of it. A picture that is
+     * taller than the window is captured in slices of the height of the window, the page moved up for each, and joined.
+     */
     async function render(html, width, height) {
-        await win.webContents.executeJavaScript(`(async () => {
-            document.body.innerHTML = ${JSON.stringify(html)};
+        const [, visible] = win.getContentSize();
+        const slices = [];
+        for (let top = 0; top < height; top += visible) {
+            const slice = Math.min(visible, height - top);
+            await win.webContents.executeJavaScript(`(async () => {
+            ${top === 0 ? `document.body.innerHTML = ${JSON.stringify(html)};` : ''}
+            document.body.style.marginTop = '${-top}px';
             await Promise.all([ ...document.images ].map(image => image.decode()));
             await document.fonts.ready;
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         })()`);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        const image = await win.webContents.capturePage({ x: 0, y: 0, width, height });
-        const size = image.getSize();
-        if (size.width !== width || size.height !== height) {
-            throw new Error(`Captured ${size.width}x${size.height} instead of ${width}x${height}!`);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            const image = await win.webContents.capturePage({ x: 0, y: 0, width, height: slice });
+            const size = image.getSize();
+            if (size.width !== width || size.height !== slice) {
+                throw new Error(
+                    `Captured ${size.width}x${size.height} instead of ${width}x${slice}!`,
+                );
+            }
+            slices.push(image);
         }
-        return image;
+        return slices.length === 1
+            ? slices[0]
+            : nativeImage.createFromBitmap(Buffer.concat(slices.map((image) => image.toBitmap())), {
+                  width,
+                  height,
+              });
     }
 
     const pngs = new Map();
@@ -185,38 +217,47 @@ async function main() {
         }
     }
 
-    // Windows: installer/application icon and the two wizard bitmaps
+    // Windows: installer/application icon and the wizard images
     const icoFrames = [];
     for (const size of ICO_SIZES) {
         icoFrames.push({ size, png: await logoPNG(size) });
     }
     save('redist/iss/app.ico', encodeICO(icoFrames));
-    save(
-        'redist/iss/wizard.bmp',
-        encodeBMP(
-            await render(
-                `
-        <div style="width:164px;height:314px;background:linear-gradient(160deg,${NAVY[0]},${NAVY[1]});font-family:${FONT};text-align:center;color:#fff">
-            ${logoImage(120, 'margin:0 auto;padding-top:34px')}
-            <div style="margin-top:22px;font-size:25px;font-weight:700;letter-spacing:.5px">${PRODUCT}</div>
-            <div style="margin:8px 14px 0;font-size:12px;line-height:1.35;color:#b9c6ea">${TAGLINE}</div>
+    for (const [width, height] of WIZARD_IMAGES) {
+        // a bitmap: the installer keeps its images LZMA-compressed, which makes 260 KB of the seven bitmaps, and 820 KB of
+        // the same images as PNG (whose deflate LZMA cannot compress again)
+        save(
+            `redist/iss/wizard-image-${width}x${height}.bmp`,
+            encodeBMP(
+                await render(
+                    `
+        <div style="width:${width}px;height:${height}px;background:linear-gradient(160deg,${NAVY[0]},${NAVY[1]});font-family:${FONT};text-align:center;color:#fff">
+            <div style="zoom:${width / WIZARD_LAYOUT_WIDTH}">
+                ${logoImage(120, 'margin:0 auto;padding-top:34px')}
+                <div style="margin-top:22px;font-size:25px;font-weight:700;letter-spacing:.5px">${PRODUCT}</div>
+                <div style="margin:8px 14px 0;font-size:12px;line-height:1.35;color:#b9c6ea">${TAGLINE}</div>
+            </div>
         </div>`,
-                164,
-                314,
+                    width,
+                    height,
+                ),
             ),
-        ),
-    );
-    save(
-        'redist/iss/wizard-small.bmp',
-        encodeBMP(
-            await render(
-                `
-        <div style="width:55px;height:55px;background:#fff;display:flex;align-items:center;justify-content:center">${logoImage(47)}</div>`,
-                55,
-                55,
-            ),
-        ),
-    );
+        );
+    }
+    // the logo on a transparent ground (a PNG, which keeps it), which is the top of the wizard in its light and in its dark look
+    for (const size of WIZARD_SMALL_IMAGES) {
+        save(
+            `redist/iss/wizard-small-${size}x${size}.png`,
+            (
+                await render(
+                    `
+        <div style="width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center">${logoImage(Math.round(size * 0.86))}</div>`,
+                    size,
+                    size,
+                )
+            ).toPNG(),
+        );
+    }
 
     // macOS: icon + the DMG background (the app icon is placed at (360, 180), Applications at (360, 390))
     save(

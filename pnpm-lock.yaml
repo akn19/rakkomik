@@ -56,9 +56,6 @@ importers:
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
-      innosetup-compiler:
-        specifier: ^6.3.1
-        version: 6.3.1
       knip:
         specifier: ^6.59.0
         version: 6.59.0
@@ -1144,11 +1141,6 @@ packages:
   happy-dom@21.0.4:
     resolution: {integrity: sha512-tFm+GaLBgo6o0awHnvHaNoraVo27qJ+2tZEtZ+cIa08hXbeitrxAJajLI05hsUy/2/YTKcUjQYzHe5mCcraLBw==}
     engines: {node: '>=20.0.0'}
-
-  innosetup-compiler@6.3.1:
-    resolution: {integrity: sha512-Qynw7Xjv7ZN/beBvS7Kt+QL50Q/Zbf7cJDHZmxmwNbxqgZEWCZ+5tggC6naF4ij/9PqRfpvDP1ecZLFwusu6Lw==}
-    engines: {node: '>= 0.8.0'}
-    hasBin: true
 
   isbot@5.2.10:
     resolution: {integrity: sha512-G18wm+mqNVou0gJWI3C0pZpQgthPB76+kD/JufOnM6HuZQztf89su8ntHxEFEAaWspw0YEhZy4kdv6VPWgYvnQ==}
@@ -2310,8 +2302,6 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
-
-  innosetup-compiler@6.3.1: {}
 
   isbot@5.2.10: {}
 

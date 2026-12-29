@@ -230,6 +230,16 @@ describe('the Inno Setup script of the Windows installer', () => {
         },
     );
 
+    it.each([
+        ['64', 'x64'],
+        ['ARM64', 'x86'],
+    ])(
+        'should make the installer program itself 64-bit for x64, and 32-bit for Arm64, which every Arm64 Windows runs (%s: %s)',
+        (architecture, setup) => {
+            expect(script(architecture).lines).toContain(`SetupArchitecture=${setup}`);
+        },
+    );
+
     it('should not use the identifier x64, which Windows 11 on Arm does not match and Inno Setup deprecated', () => {
         for (const architecture of ['64', 'ARM64']) {
             expect(
@@ -673,12 +683,7 @@ describe('the steps that every packager shares', () => {
             'buildRPM',
             ['unzip --help', 'fakeroot --version', 'rpm --version'],
         ],
-        [
-            'the installer of Windows',
-            'ElectronPackagerWindows',
-            'buildIS',
-            ['tar --version', 'where innosetup-compiler'],
-        ],
+        ['the installer of Windows', 'ElectronPackagerWindows', 'buildIS', ['tar --version']],
         ['the archive of Windows', 'ElectronPackagerWindows', 'buildZIP', ['bsdtar --version']],
     ])(
         'should check that the tools of %s exist before it builds it, and no others (asar is a library, not a command)',

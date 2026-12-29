@@ -119,7 +119,8 @@ of that workspace, it has its own `pnpm-workspace.yaml`.
 ## Icons
 
 `assets/icon.svg` (a bookcase with manga and light novels) is the only source. `pnpm run icons` renders it with
-Electron and writes the hicolor PNGs of the deb and rpm skeletons, `redist/iss` (`app.ico`, wizard bitmaps),
+Electron and writes the hicolor PNGs of the deb and rpm skeletons, `redist/iss` (`app.ico`, the wizard images in the
+sizes of their areas at 100 to 250 % DPI),
 `redist/macos` (`icon.icns`, DMG background), the logos of the user interface and the tray icons. Commit the generated
 files: the packagers use them as they are.
 
@@ -136,7 +137,7 @@ ARM64 (the Arch package is one for both), named with the version of `package.jso
 | Platform | Output | Needs | Built on |
 |---|---|---|---|
 | Linux | `.deb`, `.rpm` | `fakeroot`, `dpkg`, `lintian`, `rpm`, `unzip` | Linux |
-| Windows | Inno Setup installer, portable `.zip` | `innosetup-compiler` (installer), `bsdtar` or `tar` (zip) | the installer on Windows, the zip on any host with `bsdtar` |
+| Windows | Inno Setup installer, portable `.zip` | [Inno Setup 7](https://jrsoftware.org/isdl.php) (installer; `ISCC` may name its `ISCC.exe`), `bsdtar` or `tar` (zip) | the installer on Windows, the zip on any host with `bsdtar` |
 | macOS | `.dmg` | `hdiutil`, `codesign` | macOS |
 | Arch Linux | `.pkg.tar.zst` | `makepkg`, `git`, `node`, `npm` (`pnpm run build:arch`, see [below](#building-the-arch-package)) | Arch Linux, or its official container image |
 
@@ -174,7 +175,10 @@ The packages hold what the application loads, and are as small as that allows:
   answer differently.
 - The compression of the packages is the strongest their tools unpack everywhere: the DEB uses xz at its highest
   level, the RPM xz instead of the gzip that `rpmbuild` falls back to, and the Inno Setup installer one solid LZMA2
-  stream at the highest level (the thousand connectors and icons compress together).
+  stream at the highest level with a dictionary of 256 MB (the thousand connectors and icons compress together). Its
+  wizard images are bitmaps, which the LZMA of the installer compresses to a third of the same images as PNG.
+- The Windows installer uses Inno Setup 7: the modern wizard, light or dark as Windows is, with an image for every DPI
+  setting; a 64-bit installer program for x64, and a 32-bit one for Arm64, which every Arm64 Windows runs.
 
 `pnpm run test:package` runs the end-to-end tests of the interface on the package of the platform and the architecture
 of the machine (`scripts/test-package.js`): a copy of the package gets the inspector fuse back, which Playwright needs

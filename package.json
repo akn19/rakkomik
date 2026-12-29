@@ -30,7 +30,6 @@
     "electron": "^45.8.2",
     "fflate": "^0.8.4",
     "happy-dom": "^21.0.4",
-    "innosetup-compiler": "^6.3.1",
     "knip": "^6.59.0",
     "lucide-react": "^1.96.0",
     "oxfmt": "^0.85.0",

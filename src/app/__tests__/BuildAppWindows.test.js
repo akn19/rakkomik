@@ -77,12 +77,18 @@ describe('the Inno Setup script that a Windows host writes', () => {
         ]);
     });
 
-    it('should compress all the files as one LZMA2 stream at the highest level', () => {
+    it('should compress all the files as one LZMA2 stream at the highest level, with a dictionary of 256 MB', () => {
         const { lines } = script('64');
         expect(lines.indexOf('Compression=lzma2/ultra64')).toBeGreaterThan(
             lines.indexOf('[Setup]'),
         );
         expect(lines.indexOf('SolidCompression=yes')).toBeLessThan(lines.indexOf('[Tasks]'));
+        expect(lines.indexOf('LZMADictionarySize=262144')).toBeLessThan(lines.indexOf('[Tasks]'));
+        expect(lines.indexOf('LZMADictionarySize=262144')).toBeGreaterThan(
+            lines.indexOf('[Setup]'),
+        );
+        // the block with the wizard images and the list of the files
+        expect(lines).toContain('InternalCompressLevel=ultra64');
     });
 
     it('should name the application, its version and its publisher', () => {
@@ -101,19 +107,29 @@ describe('the Inno Setup script that a Windows host writes', () => {
     it('should install under the program files and show the icon of the executable in the list of programs', () => {
         expect(script('64').lines).toEqual(
             expect.arrayContaining([
-                `DefaultDirName={pf}\\${config.name.product}`,
+                `DefaultDirName={autopf}\\${config.name.product}`,
                 `UninstallDisplayIcon={app}\\${config.binary.windows}`,
             ]),
         );
     });
 
-    it('should take the images of the wizard from the folder of the skeleton, one level above the script', () => {
+    it('should take every size of the images of the wizard from the folder of the skeleton, one level above the script', () => {
         expect(script('64').lines).toEqual(
             expect.arrayContaining([
-                'WizardImageFile=..\\redist\\iss\\wizard.bmp',
-                'WizardSmallImageFile=..\\redist\\iss\\wizard-small.bmp',
+                'WizardImageFile=..\\redist\\iss\\wizard-image-*.bmp',
+                'WizardSmallImageFile=..\\redist\\iss\\wizard-small-*.png',
             ]),
         );
+    });
+
+    it('should name images of the wizard that the skeleton has, so that the compiler finds them', () => {
+        const images = fs.readdirSync(path.join(REPOSITORY, 'redist', 'iss'));
+        expect(images.filter((file) => /^wizard-image-.*\.bmp$/.test(file))).toHaveLength(7);
+        expect(images.filter((file) => /^wizard-small-.*\.png$/.test(file))).toHaveLength(7);
+    });
+
+    it('should show the modern look of the wizard, light or dark as Windows is', () => {
+        expect(script('64').lines).toContain('WizardStyle=modern dynamic');
     });
 
     it.each(['64', 'ARM64'])(
@@ -274,12 +290,16 @@ describe('a build of the Windows packages', () => {
         ['64', 'windows-setup_amd64', 'win32-x64', 'x64compatible'],
         ['ARM64', 'windows-setup_arm64', 'win32-arm64', 'arm64'],
     ])('of the installer (%s)', (architecture, suffix, electron, identifier) => {
-        it('should assemble the package without the marker of the portable mode and compile it with a script that exists for that', async () => {
-            const { packager, runner, downloads } = windowsApp();
+        it('should assemble the package without the marker of the portable mode and compile it with Inno Setup 7 and a script that exists for that', async () => {
+            const { packager, runner, downloads } = windowsApp({
+                env: { ProgramFiles: 'Program Files' },
+            });
+            const compiler = path.join('Program Files', 'Inno Setup 7', 'ISCC.exe');
+            write(compiler, 'ISCC');
             const root = path.join('build', `${name}_${config.version}_${suffix}`);
             let scriptWhileCompiling = null;
             runner.respond = (command) => {
-                if (command.startsWith('innosetup-compiler')) {
+                if (command.startsWith(`"${compiler}"`)) {
                     scriptWhileCompiling = fs.readFileSync(path.join('build', 'setup.iss'), 'utf8');
                 }
                 return '';
@@ -292,8 +312,7 @@ describe('a build of the Windows packages', () => {
             ]);
             expect(runner.commands).toEqual([
                 'tar --version',
-                'where innosetup-compiler',
-                `innosetup-compiler "${path.join('build', 'setup.iss')}"`,
+                `"${compiler}" "${path.join('build', 'setup.iss')}"`,
             ]);
             expect(scriptWhileCompiling.split(/\r?\n/)).toEqual(
                 expect.arrayContaining([
@@ -327,15 +346,77 @@ describe('a build of the Windows packages', () => {
     );
 
     it('should not build anything when a tool of the platform is missing', async () => {
-        const { packager, runner, downloads } = windowsApp();
-        runner.respond = (command) =>
-            command === 'where innosetup-compiler' ? new Error('not found') : '';
+        const { packager, runner, downloads } = windowsApp({
+            env: { ProgramFiles: 'Program Files' },
+        });
+        write(path.join('Program Files', 'Inno Setup 7', 'ISCC.exe'), 'ISCC');
+        runner.respond = (command) => (command === 'tar --version' ? new Error('not found') : '');
         await expect(packager.buildIS('64')).rejects.toThrow(
-            "Failed to run command 'where innosetup-compiler', make sure it is correctly installed!",
+            "Failed to run command 'tar --version', make sure it is correctly installed!",
         );
         expect(downloads).toEqual([]);
         expect(fs.existsSync('build')).toBe(true);
         expect(fs.readdirSync('build')).toEqual(['web']);
+    });
+
+    it('should not build anything when Inno Setup 7 is not installed, also when Inno Setup 6 is', async () => {
+        const { packager, runner, downloads } = windowsApp({
+            env: { ProgramFiles: 'Program Files', LOCALAPPDATA: 'AppData' },
+        });
+        write(path.join('Program Files', 'Inno Setup 6', 'ISCC.exe'), 'ISCC 6');
+        await expect(packager.buildIS('64')).rejects.toThrow(
+            `Inno Setup 7 is not installed (no ${path.join('Program Files', 'Inno Setup 7', 'ISCC.exe')}, ${path.join('AppData', 'Programs', 'Inno Setup 7', 'ISCC.exe')}): install it from https://jrsoftware.org/isdl.php, or name its ISCC.exe in the environment variable ISCC!`,
+        );
+        expect(runner.commands).toEqual(['tar --version']);
+        expect(downloads).toEqual([]);
+        expect(fs.readdirSync('build')).toEqual(['web']);
+    });
+
+    describe('the compiler of Inno Setup 7', () => {
+        const compilerOf = (env) => windowsApp({ env }).packager._compilerIS();
+
+        it.each([
+            ['the program files', { ProgramFiles: 'x64' }, ['x64']],
+            ['the program files of 32-bit programs', { 'ProgramFiles(x86)': 'x86' }, ['x86']],
+            [
+                'the programs of the user',
+                { LOCALAPPDATA: 'AppData' },
+                [path.join('AppData', 'Programs')],
+            ],
+        ])('should take ISCC.exe from the folder of Inno Setup 7 in %s', (where, env, [folder]) => {
+            const compiler = path.join(folder, 'Inno Setup 7', 'ISCC.exe');
+            write(compiler, 'ISCC');
+            expect(compilerOf(env)).toBe(compiler);
+        });
+
+        it('should take the one for all users first, as its installer does', () => {
+            const env = {
+                ProgramFiles: 'x64',
+                'ProgramFiles(x86)': 'x86',
+                LOCALAPPDATA: 'AppData',
+            };
+            for (const folder of ['x86', path.join('AppData', 'Programs'), 'x64']) {
+                write(path.join(folder, 'Inno Setup 7', 'ISCC.exe'), 'ISCC');
+            }
+            expect(compilerOf(env)).toBe(path.join('x64', 'Inno Setup 7', 'ISCC.exe'));
+        });
+
+        it('should take the one that the environment variable ISCC names, and no other', () => {
+            write(path.join('x64', 'Inno Setup 7', 'ISCC.exe'), 'ISCC');
+            write(path.join('tools', 'ISCC.exe'), 'ISCC');
+            expect(compilerOf({ ProgramFiles: 'x64', ISCC: path.join('tools', 'ISCC.exe') })).toBe(
+                path.join('tools', 'ISCC.exe'),
+            );
+            expect(() =>
+                compilerOf({ ProgramFiles: 'x64', ISCC: path.join('tools', 'missing.exe') }),
+            ).toThrow(`no ${path.join('tools', 'missing.exe')})`);
+        });
+
+        it('should say where to get it when the environment names no folder at all', () => {
+            expect(() => compilerOf({})).toThrow(
+                'Inno Setup 7 is not installed (no ISCC.exe in the program files): install it from https://jrsoftware.org/isdl.php',
+            );
+        });
     });
 
     it('should build the installer and then the archive of the architecture it is given', async () => {

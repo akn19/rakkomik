@@ -25,6 +25,17 @@ const TRAY = {
     'logo@3x.png': 48,
     'logo@4x.png': 64,
 };
+// the images of the wizard of the Windows installer: the areas of Inno Setup 7 at 100 to 250 % DPI
+const WIZARD_IMAGES = [
+    [202, 386],
+    [269, 515],
+    [336, 643],
+    [403, 772],
+    [430, 824],
+    [498, 953],
+    [534, 1022],
+];
+const WIZARD_SMALL_IMAGES = [58, 77, 97, 116, 124, 143, 159];
 const ICNS = [
     ['icp4', 16],
     ['icp5', 32],
@@ -70,11 +81,13 @@ const pixel = (x, y) => [(x * 7 + y) & 255, (x + y * 11) & 255, (x * 3 + y * 5) 
 
 /**
  * An Electron that renders nothing. `ready` resolves the promise that the script waits for, `capture` makes the picture of
- * a rectangle (a picture of its size by default) and `failLoad` is the error that loading the page ends with.
+ * a rectangle (a picture of its size by default), `failLoad` is the error that loading the page ends with and `screen` the
+ * height that the screen gives a window at most.
  */
 function createElectron({
     capture = ({ width, height }) => createImage(width, height),
     failLoad = null,
+    screen = Infinity,
 } = {}) {
     let ready = null;
     const whenReady = new Promise((resolve) => {
@@ -107,6 +120,10 @@ function createElectron({
             windows.push(this);
         }
 
+        getContentSize() {
+            return [this.options.width, Math.min(this.options.height, screen)];
+        }
+
         async loadURL(url) {
             if (failLoad) {
                 throw failLoad;
@@ -118,7 +135,15 @@ function createElectron({
             this.destroyed = true;
         }
     }
-    return { electron: { app, BrowserWindow }, app, windows, ready };
+    // a picture made of the pixels of others: it keeps them, and it knows its size
+    const joined = [];
+    const nativeImage = {
+        createFromBitmap: (bitmap, { width, height }) => {
+            joined.push({ bitmap, width, height });
+            return { ...createImage(width, height), toBitmap: () => bitmap };
+        },
+    };
+    return { electron: { app, BrowserWindow, nativeImage }, app, windows, ready, joined };
 }
 
 /**
@@ -410,8 +435,9 @@ describe('the script', () => {
         expect(windows).toHaveLength(1);
         expect(windows[0].options).toMatchObject({
             show: false,
-            width: 512,
-            height: 512,
+            // the tallest wizard image, and the widest of the logo
+            width: 534,
+            height: 1022,
             useContentSize: true,
             frame: false,
             transparent: true,
@@ -435,8 +461,10 @@ describe('the script', () => {
             [
                 ...linux,
                 'redist/iss/app.ico',
-                'redist/iss/wizard-small.bmp',
-                'redist/iss/wizard.bmp',
+                ...WIZARD_IMAGES.map(
+                    ([width, height]) => `redist/iss/wizard-image-${width}x${height}.bmp`,
+                ),
+                ...WIZARD_SMALL_IMAGES.map((size) => `redist/iss/wizard-small-${size}x${size}.png`),
                 'redist/macos/OSXSetup.png',
                 'redist/macos/icon.icns',
                 'src/web/img/logo_m.png',
@@ -451,7 +479,7 @@ describe('the script', () => {
         const { output, app } = await run();
         const total = written().reduce((sum, file) => sum + read(file).length, 0);
         expect(output.lines()).toEqual([
-            `Wrote 30 files (${(total / 1024).toFixed(0)} KiB) from assets/icon.svg`,
+            `Wrote 42 files (${(total / 1024).toFixed(0)} KiB) from assets/icon.svg`,
         ]);
         expect(app.quit).toHaveBeenCalledTimes(1);
         expect(app.exit).not.toHaveBeenCalled();
@@ -469,7 +497,8 @@ describe('the script', () => {
         const sizes = windows[0].rectangles
             .filter(
                 (rectangle) =>
-                    rectangle.width === rectangle.height && ![55, 460].includes(rectangle.width),
+                    rectangle.width === rectangle.height &&
+                    !WIZARD_SMALL_IMAGES.includes(rectangle.width),
             )
             .map((rectangle) => rectangle.width);
         expect(sizes.sort((a, b) => a - b)).toEqual([16, 20, 24, 32, 48, 64, 96, 128, 256, 512]);
@@ -477,9 +506,9 @@ describe('the script', () => {
 
     it('should wait for the page to be painted before it takes each picture', async () => {
         const { windows, delays } = await run();
-        // 10 sizes of the logo, the two wizard images and the background of the disk image
-        expect(delays).toEqual(Array.from({ length: 13 }, () => 100));
-        expect(windows[0].rectangles).toHaveLength(13);
+        // 10 sizes of the logo, the 7 sizes of each wizard image and the background of the disk image
+        expect(delays).toEqual(Array.from({ length: 25 }, () => 100));
+        expect(windows[0].rectangles).toHaveLength(25);
     });
 
     describe('the files', () => {
@@ -528,14 +557,20 @@ describe('the script', () => {
             expect(read('redist/macos/OSXSetup.png').toString()).toBe('PNG 460x505');
         });
 
-        it.each([
-            ['redist/iss/wizard.bmp', 164, 314],
-            ['redist/iss/wizard-small.bmp', 55, 55],
-        ])(
-            'should write %s as a bitmap of the picture that was captured, %ix%i',
-            async (file, width, height) => {
+        it('should write the small image of the wizard in every size as the PNG that was captured', async () => {
+            await run();
+            for (const size of WIZARD_SMALL_IMAGES) {
+                expect(read(`redist/iss/wizard-small-${size}x${size}.png`).toString()).toBe(
+                    `PNG ${size}x${size}`,
+                );
+            }
+        });
+
+        it.each(WIZARD_IMAGES)(
+            'should write the wizard image of %ix%i as a bitmap of the picture that was captured',
+            async (width, height) => {
                 await run();
-                const bytes = read(file);
+                const bytes = read(`redist/iss/wizard-image-${width}x${height}.bmp`);
                 const rowSize = Math.ceil((width * 3) / 4) * 4;
                 expect(parseBMP(bytes)).toMatchObject({
                     magic: 'BM',
@@ -560,6 +595,66 @@ describe('the script', () => {
                 expect(colour(width - 1, 0)).toEqual(pixel(width - 1, 0).slice(0, 3));
             },
         );
+    });
+
+    describe('a picture that is taller than the window', () => {
+        // a screen of 400 pixels: the tallest wizard image comes in slices of 400, 400 and 222 rows
+        const sliced = () => run({ electron: createElectron({ screen: 400 }) });
+
+        it('should capture it in slices of the height of the window, with the page moved up for each', async () => {
+            const { windows } = await sliced();
+            const rectangles = windows[0].rectangles.filter((rectangle) => rectangle.width === 534);
+            expect(rectangles).toEqual([
+                { x: 0, y: 0, width: 534, height: 400 },
+                { x: 0, y: 0, width: 534, height: 400 },
+                { x: 0, y: 0, width: 534, height: 222 },
+            ]);
+            const pages = windows[0].pages;
+            const start = pages.findIndex((page) => page.includes('width:534px;height:1022px'));
+            expect(pages[start]).toContain("document.body.style.marginTop = '0px'");
+            // the slices after the first move the page, and do not put it again
+            expect(pages[start + 1]).toContain("document.body.style.marginTop = '-400px'");
+            expect(pages[start + 2]).toContain("document.body.style.marginTop = '-800px'");
+            expect(pages[start + 1]).not.toContain('innerHTML');
+        });
+
+        it('should join the slices from the top down into one picture of the full size', async () => {
+            const { joined } = await sliced();
+            const tallest = joined.find((picture) => picture.width === 534);
+            expect(tallest.height).toBe(1022);
+            expect(tallest.bitmap).toEqual(
+                Buffer.concat([
+                    createImage(534, 400).toBitmap(),
+                    createImage(534, 400).toBitmap(),
+                    createImage(534, 222).toBitmap(),
+                ]),
+            );
+            // every picture that the window holds is captured at once, and not joined: these are taller than 400 pixels
+            expect(joined.map((picture) => `${picture.width}x${picture.height}`)).toEqual([
+                '269x515',
+                '336x643',
+                '403x772',
+                '430x824',
+                '498x953',
+                '534x1022',
+                '512x512',
+                '460x505',
+            ]);
+        });
+
+        it('should write the joined picture, the rows of the second slice below those of the first', async () => {
+            await sliced();
+            const bytes = read('redist/iss/wizard-image-534x1022.bmp');
+            const rowSize = Math.ceil((534 * 3) / 4) * 4;
+            const colour = (x, y) => [
+                ...bytes.subarray(
+                    54 + (1022 - 1 - y) * rowSize + x * 3,
+                    54 + (1022 - 1 - y) * rowSize + x * 3 + 3,
+                ),
+            ];
+            expect(colour(5, 400)).toEqual(pixel(5, 0).slice(0, 3));
+            expect(colour(533, 1021)).toEqual(pixel(533, 221).slice(0, 3));
+        });
     });
 
     describe('when something goes wrong', () => {
@@ -671,13 +766,32 @@ describe('the committed images', () => {
         expect(parsePNG(committed('redist', 'macos', 'OSXSetup.png'))).toEqual([460, 505]);
     });
 
-    it.each([
-        ['wizard.bmp', 164, 314],
-        ['wizard-small.bmp', 55, 55],
-    ])(
-        'should have %s as a 24-bit bitmap of %ix%i, the size that Inno Setup draws it in',
-        (file, width, height) => {
-            const bytes = committed('redist', 'iss', file);
+    it.each(WIZARD_SMALL_IMAGES)(
+        'should have the small wizard image of %i pixels as a PNG with transparency, the size of its area at a DPI setting',
+        (size) => {
+            const bytes = committed('redist', 'iss', `wizard-small-${size}x${size}.png`);
+            expect(parsePNG(bytes)).toEqual([size, size]);
+            // colour type 6: red, green, blue and alpha
+            expect(bytes[25]).toBe(6);
+        },
+    );
+
+    it('should have no other images of the wizard than the sizes of the table', () => {
+        const images = fs
+            .readdirSync(path.join(REPOSITORY, 'redist', 'iss'))
+            .filter((file) => file.startsWith('wizard'));
+        expect(images.sort()).toEqual(
+            [
+                ...WIZARD_IMAGES.map(([width, height]) => `wizard-image-${width}x${height}.bmp`),
+                ...WIZARD_SMALL_IMAGES.map((size) => `wizard-small-${size}x${size}.png`),
+            ].sort(),
+        );
+    });
+
+    it.each(WIZARD_IMAGES)(
+        'should have the wizard image of %ix%i as a 24-bit bitmap, the size of its area at a DPI setting',
+        (width, height) => {
+            const bytes = committed('redist', 'iss', `wizard-image-${width}x${height}.bmp`);
             const rowSize = Math.ceil((width * 3) / 4) * 4;
             expect(parseBMP(bytes)).toMatchObject({
                 magic: 'BM',
